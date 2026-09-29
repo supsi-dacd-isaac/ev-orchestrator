@@ -17,7 +17,9 @@ Config lives on the pilot::
       # meter may also be a list → one call per meter, series summed
       "response_path": "demand_forecast",
       "value_field": "forecast",
-      "time_field": "timestamp"
+      "time_field": "timestamp",
+      # optional: multiply raw API values into kW (default 1.0). Use 0.001 for W→kW.
+      "scale": 1.0
     }
 
     policy_signals["generation_forecaster"] = { … "enabled": false … }
@@ -273,6 +275,15 @@ def _call_forecaster(
     response_path = config.get("response_path") or "demand_forecast"
     value_field = config.get("value_field") or "forecast"
     time_field = config.get("time_field") or "timestamp"
+    raw_scale = config.get("scale", 1.0)
+    if raw_scale is None:
+        raw_scale = 1.0
+    try:
+        scale = float(raw_scale)
+    except (TypeError, ValueError) as exc:
+        raise SiteForecastError(
+            f"forecaster 'scale' must be a number (got {raw_scale!r})"
+        ) from exc
 
     collected: List[Tuple[List[float], List[datetime]]] = []
     for body in _meter_variants(filled):
@@ -294,6 +305,8 @@ def _call_forecaster(
         )
 
     values, timestamps = _sum_series(collected)
+    if scale != 1.0:
+        values = [v * scale for v in values]
     return ForecastSeries(
         values_kw=values,
         timestamps=timestamps,

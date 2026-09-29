@@ -213,6 +213,38 @@ class FetchSiteLoadTests(unittest.TestCase):
 
     @patch("app.services.load_forecast.load_forecaster_service.post_json")
     @patch("app.services.load_forecast.load_forecaster_service.resolve_connection_token")
+    def test_scale_converts_watts_to_kw(self, mock_token, mock_post):
+        mock_token.return_value = "secret-key"
+        self.pilot.policy_signals["demand_forecaster"]["scale"] = 0.001
+        mock_post.return_value = {
+            "demand_forecast": _points(BASELOAD_FORECAST_HORIZON_STEPS, 1500.0)
+        }
+        bundle = fetch_site_load_for_features(
+            self._db_returning_pilot(),
+            self.pilot_id,
+            self.event_time,
+            ["demand_forecast"],
+        )
+        # 1500 W * 0.001 = 1.5 kW
+        self.assertAlmostEqual(bundle.demand.values_kw[0], 1.5)
+
+    @patch("app.services.load_forecast.load_forecaster_service.post_json")
+    @patch("app.services.load_forecast.load_forecaster_service.resolve_connection_token")
+    def test_scale_defaults_to_one(self, mock_token, mock_post):
+        mock_token.return_value = "secret-key"
+        mock_post.return_value = {
+            "demand_forecast": _points(BASELOAD_FORECAST_HORIZON_STEPS, 40.0)
+        }
+        bundle = fetch_site_load_for_features(
+            self._db_returning_pilot(),
+            self.pilot_id,
+            self.event_time,
+            ["demand_forecast"],
+        )
+        self.assertAlmostEqual(bundle.demand.values_kw[0], 40.0)
+
+    @patch("app.services.load_forecast.load_forecaster_service.post_json")
+    @patch("app.services.load_forecast.load_forecaster_service.resolve_connection_token")
     def test_findhorn_path_body(self, mock_token, mock_post):
         mock_token.return_value = "secret-key"
         self.pilot.policy_signals["demand_forecaster"].update(

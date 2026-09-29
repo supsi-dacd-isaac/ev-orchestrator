@@ -220,7 +220,7 @@ A signal is fetched only when the active policy needs it.
 
 Check a model in its `.json` sidecar (`observation_features`) and with `GET /admin/policies/observation-features`.
 
-Influx queries usually set `"scale": 0.001` to convert watts to kilowatts. Demand bodies may contain `"{{start_time}}"`, which the orchestrator replaces after flooring the time to a 15-minute boundary. Set `"enabled": false` on a signal block to disable it without deleting it.
+Influx queries usually set `"scale": 0.001` to convert watts to kilowatts. The same optional `"scale"` key on `demand_forecaster` / `generation_forecaster` multiplies REST forecast values into kW (default `1.0`, so leave it unset when the API already returns kW; use `0.001` for W→kW). Demand bodies may contain `"{{start_time}}"`, which the orchestrator replaces after flooring the time to a 15-minute boundary. Set `"enabled": false` on a signal block to disable it without deleting it.
 
 ## Operate a site
 
@@ -315,7 +315,22 @@ Content-Type: application/json
       },
       "response_path": "demand_forecast",
       "value_field": "forecast",
-      "time_field": "timestamp"
+      "time_field": "timestamp",
+      "scale": 1.0
+    },
+    "generation_forecaster": {
+      "enabled": true,
+      "source": "site_pv_api",
+      "path": "/forecast/YOUR_PV_PATH",
+      "body": {
+        "site": "YOUR_SITE",
+        "meter": "YOUR_PV_METER",
+        "start_time": "{{start_time}}"
+      },
+      "response_path": "data.pv_forecasts",
+      "value_field": "pv_forecast",
+      "time_field": "timestamp",
+      "scale": 0.001
     }
   }
 }
