@@ -11,9 +11,8 @@ Runs a complete scenario through the API covering:
   - Authorization boundary checks (user-adv vs admin resources, guest restrictions)
 
 Usage (from project root, with Docker running):
-    pip install requests
-    python debug_api.py              # full run with historical simulation (~few minutes)
-    python debug_api.py --skip-history   # skip the month simulation, test live flow only
+    uv run --locked python debug_api.py                 # full run with historical simulation
+    uv run --locked python debug_api.py --skip-history  # test live flow only
 """
 
 import argparse
@@ -114,7 +113,7 @@ def active_sessions(client: Client, label: str = "") -> dict:
 
 def forecast_occupancy(client: Client, pilot_id: str, label: str = "") -> None:
     r = client.get(f"/forecaster/pilot/{pilot_id}/total_occupancy")
-    body = show(f"FORECAST total_occupancy{' \u2014 ' + label if label else ''}", r)
+    body = show(f"FORECAST total_occupancy{' — ' + label if label else ''}", r)
     if isinstance(body, list):
         if len(body) == 0:
             print("  \u2139  Empty \u2014 Celery has not yet produced a forecast for this pilot.")
@@ -127,7 +126,7 @@ def forecast_occupancy(client: Client, pilot_id: str, label: str = "") -> None:
 
 def forecast_energy(client: Client, pilot_id: str, label: str = "") -> None:
     r = client.get(f"/forecaster/pilot/{pilot_id}/total_energy")
-    body = show(f"FORECAST total_energy{' \u2014 ' + label if label else ''}", r)
+    body = show(f"FORECAST total_energy{' — ' + label if label else ''}", r)
     if isinstance(body, list):
         if len(body) == 0:
             print("  \u2139  Empty \u2014 Celery has not yet produced a forecast for this pilot.")

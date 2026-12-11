@@ -1,7 +1,7 @@
 """Unit tests for the wind_excess / InfluxDB signal stack (Phase 2).
 
-Run (from the repo root, with the project venv):
-    $env:PYTHONPATH="."; venv\\Scripts\\python.exe -m unittest tests.test_signals_wind_excess -v
+Run from the repository root with
+    uv run --locked python -m pytest tests/test_signals_wind_excess.py -v
 
 No live network or database: the Influx client is exercised through an
 httpx.MockTransport, and connection resolution uses a lightweight fake pilot.

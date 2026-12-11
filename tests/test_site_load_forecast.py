@@ -1,7 +1,7 @@
 """Unit tests for Phase 4B site load forecasters (demand / generation / net).
 
-Run (from the repo root, with the project venv):
-    $env:PYTHONPATH="."; venv\\Scripts\\python.exe -m unittest tests.test_site_load_forecast -v
+Run from the repository root with
+    uv run --locked python -m pytest tests/test_site_load_forecast.py -v
 """
 
 from __future__ import annotations

@@ -3,7 +3,7 @@
 #   docker compose -f docker-compose.postgres.yml up -d
 # Then:
 #   export DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@localhost:5432/ev_orchestrator
-#   python -m app.db.seed_local_dev
+#   uv run --locked python -m app.db.seed_local_dev
 
 services:
   postgres:

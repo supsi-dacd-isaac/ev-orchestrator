@@ -8,6 +8,8 @@
 __pycache__/
 *.pyc
 venv/
+.venv/
+.pytest_cache/
 
 # Local-only debug helper
 app/run_debug.py

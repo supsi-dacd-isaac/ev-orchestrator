@@ -1,7 +1,7 @@
 """Unit tests for Phase 4A measured grid net-power stats.
 
-Run (from the repo root, with the project venv):
-    $env:PYTHONPATH="."; venv\\Scripts\\python.exe -m unittest tests.test_grid_net_power -v
+Run from the repository root with
+    uv run --locked python -m pytest tests/test_grid_net_power.py -v
 """
 
 from __future__ import annotations

@@ -9,6 +9,7 @@ Examples below use placeholders (`YOUR_*`). Do not commit real `.env` files, API
 ## Contents
 
 - [Docker image and deployment](#docker-image-and-deployment)
+- [Local Python environment](#local-python-environment)
 - [What it does](#what-it-does)
 - [Architecture](#architecture)
 - [Authentication and roles](#authentication-and-roles)
@@ -43,6 +44,22 @@ Deploy steps:
 4. Log in as the seeded admin and create or promote operators.
 
 Volumes: `pg_data` (Postgres), `forecast_artifacts` (forecast models). Pin a release by replacing `:latest` with e.g. `:v0.2.0`.
+
+## Local Python environment
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run these commands from the repository root.
+LightGBM needs OpenMP. On macOS, install it with `brew install libomp`. The Docker image includes `libgomp1`.
+
+```bash
+uv sync --locked
+uv run --locked uvicorn app.main:app --reload
+```
+
+The project uses Python 3.11 by default. Configure PostgreSQL before starting the API and Redis before running Celery (see [Runtime configuration](#runtime-configuration)).
+Both EV forecast modes (`sim` and `reg`) are included in the runtime environment. Linux uses the CPU build of PyTorch.
+
+Use `uv add` for runtime dependencies and `uv add --dev` for development tools. Commit `pyproject.toml` and `uv.lock` together.
+Docker installs the locked runtime dependencies with `uv sync --locked --no-dev`.
 
 ## What it does
 
@@ -489,6 +506,8 @@ Unless noted, routes require `Authorization: Bearer …`.
 - Suggested power is clamped to `nominal_power`. A fully charged vehicle is not told to charge.
 
 ## Tests
+
+Run the unit tests with `uv run --locked python -m pytest -q`. Test discovery is limited to `tests/` because the top-level `test_forecast.py` calls a live API.
 
 `tests/run_e2e_localhost.py` runs against `http://localhost:8000`: login, catalogues, July sessions across policies, guest limits, and a guest → `user-adv` → pilot → charger → session flow. It writes `tests/_e2e_results.json`, which can contain JWTs. Do not commit that file.
 

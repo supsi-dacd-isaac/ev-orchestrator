@@ -5,8 +5,8 @@ Lives under tests/ (not app/), so Docker image builds that only COPY app/ and
 models/ do not include these files. Kept in git on purpose — they document the
 sidecar contract.
 
-Run (from repo root, with PYTHONPATH set and venv active):
-  python -m unittest tests.test_observation_features -v
+Run from the repository root with
+    uv run --locked python -m pytest tests/test_observation_features.py -v
 """
 
 from __future__ import annotations

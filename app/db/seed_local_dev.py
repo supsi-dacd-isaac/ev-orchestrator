@@ -5,10 +5,10 @@ Matches ``id_pilot`` in ``ev_total_forecast_jobs.yaml`` example (00000000-0000-0
 
 Usage::
     export DATABASE_URL=postgresql://postgres:postgre@localhost:5432/ev_orchestrator
-    python -m app.db.seed_local_dev
-    python -m app.db.seed_local_dev --force   # drop seed rows and re-insert
+    uv run --locked python -m app.db.seed_local_dev
+    uv run --locked python -m app.db.seed_local_dev --force   # drop seed rows and re-insert
 
-Requires: Postgres reachable at DATABASE_URL, dependencies from requirements.txt.
+Requires PostgreSQL at DATABASE_URL.
 """
 
 from __future__ import annotations
