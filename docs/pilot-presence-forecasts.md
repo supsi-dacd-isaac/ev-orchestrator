@@ -2,7 +2,7 @@
 
 For versioned training, evaluation, activation and rollback, use the [forecasting handbook](forecasters/README.md). The direct job examples below apply to unmanaged jobs.
 
-Use scheduled forecast jobs for sites that need a time series of connected vehicles. Forecast generation and reads do not dispatch charging actions. A 15-minute job with 96 steps covers one day. The regression and Timestral timestamps start at +15 minutes. When a simulator job explicitly selects an input mode, its first published point is also one step ahead. Legacy simulator jobs without an explicit mode keep their t0 to +23 h 45 min labels.
+Use [on-demand generation](forecasters/api.md#generate-on-demand) for a single forecast or enable scheduled generation as well. Forecast generation and reads do not dispatch charging actions. A 15-minute job with 96 steps covers one day. The regression and Timestral timestamps start at +15 minutes. When a simulator job explicitly selects an input mode, its first published point is also one step ahead. Legacy simulator jobs without an explicit mode keep their t0 to +23 h 45 min labels.
 
 ## Select inputs and model
 

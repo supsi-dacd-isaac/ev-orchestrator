@@ -1,6 +1,6 @@
 # EV forecasting handbook
 
-An operator can ask how many vehicles will be connected at a site every 15 minutes for the next day, without requesting charging actions. Each pilot has its own job. Forecasts are computed ahead of time. A read returns the latest **published** series and never runs a model.
+An operator can ask how many vehicles will be connected at a site every 15 minutes for the next day, without requesting charging actions. Each pilot has its own job. Use [on-demand generation](api.md#generate-on-demand), optionally combined with a schedule. A read returns the latest **published** series and never runs a model.
 
 ## Choose a pilot model
 

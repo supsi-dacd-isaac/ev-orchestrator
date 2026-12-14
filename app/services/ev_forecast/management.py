@@ -172,15 +172,27 @@ def enqueue(db, pilot, kind, config):
     )
     db.add(run)
     db.commit()
+    inference = kind == "forecast"
     try:
         celery_app.send_task(
-            TASK, args=[str(run.id)], queue=QUEUE, retry=False, expires=3600
+            "ev_forecast.on_demand" if inference else TASK,
+            args=[str(run.id)],
+            queue="celery" if inference else QUEUE,
+            retry=False,
+            expires=300 if inference else 3600,
         )
     except Exception:
         log.exception("Unable to queue operation %s", run.id)
         db.refresh(run, with_for_update=True)
         if run.status == "queued":
-            run.status, run.summary = "failed", {"error": "Training queue unavailable"}
+            run.status, run.summary = (
+                "failed",
+                {
+                    "error": "inference_queue_unavailable"
+                    if inference
+                    else "Training queue unavailable"
+                },
+            )
             db.commit()
     return run
 
@@ -238,7 +250,7 @@ def _fit(db, run):
 
 def execute(db, operation_id):
     run = db.get(ForecastOperation, operation_id, with_for_update=True)
-    if run is None or run.status != "queued":
+    if run is None or run.kind not in ("train", "backtest") or run.status != "queued":
         return
     run.status, run.updated_at = "running", now()
     db.commit()

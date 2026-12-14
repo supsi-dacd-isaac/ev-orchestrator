@@ -65,3 +65,12 @@ def process_operation(operation_id: str):
 
     with SessionLocal() as db:
         execute(db, UUID(operation_id))
+
+
+@celery_app.task(name="ev_forecast.on_demand", ignore_result=True)
+def issue_on_demand(request_id: str):
+    from uuid import UUID
+    from app.services.ev_forecast.on_demand import process
+
+    with SessionLocal() as db:
+        process(db, UUID(request_id))

@@ -288,6 +288,11 @@ class ForecastSuperseded(Exception):
 
 
 def _publish(db, job, points):
+    if job.manual is not None:
+        # The on-demand worker checks the current job and commits the points
+        # together with its operation result, even when the schedule is off.
+        job.manual.points.extend(points)
+        return
     if job.guard_active:
         from app.models import ForecastJobDB
 
@@ -426,6 +431,12 @@ def calendar_job(job, kind, snapshot_id):
     return job
 
 
+def output_step(job: ForecastJob) -> pd.Timedelta:
+    if job.kind == "sim":
+        return pd.Timedelta(hours=job.sim_dt_hours)
+    return pd.Timedelta(job.freq)
+
+
 def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | None = None,
                      replay: bool = False, candidate=None) -> dict | pd.DataFrame:
     """Replay uses historical issue times and never writes to the published series."""
@@ -440,10 +451,21 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
         raise ValueError("Forecast issue requires a timezone")
     run_at = run_at.astimezone(timezone.utc)
     options = validate_options(job.kind, job.options, job.timezone, job.freq, job.horizon)
+    # A custom start is the FIRST target. Only move the output clock forward
+    # for a calendar profile. Never project live sessions into an unknown state.
+    target = job.manual.first_target if job.manual else None
+    if target is not None:
+        origin = target - output_step(job)
+        if target <= run_at:
+            run_at = origin
     if replay and not job.version_id:
         raise ValueError("Replay requires a pinned version")
     kind, mode, reason = ((job.kind, options.input_mode, "replay") if replay
                           else effective_mode(job.kind, options, run_at))
+    if target is not None and origin > run_at and options.input_mode == "live":
+        if options.on_stale != "calendar_only":
+            return {"status": "skipped", "reason": "future_live_data_unavailable", "rows": 0}
+        kind, mode, reason = options.fallback_kind or job.kind, "calendar_only", "future_live_data_unavailable"
     if mode is None:
         return {"status": "skipped", "reason": reason, "rows": 0, "artifact_trained": False}
     calendar = SiteCalendar(options.calendar, job.timezone) if options.calendar else None
@@ -453,10 +475,16 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
         calendar_version = hashlib.sha256(json.dumps(options.calendar, sort_keys=True).encode()).hexdigest()[:16]
     else:
         calendar_version = calendar.version if calendar else None
+    if job.manual and reason == "scheduled":
+        reason = "on_demand"
     context = {"model": kind, "requested_model": job.kind, "input_mode": mode, "reason": reason,
                "version_id": str(job.version_id) if job.version_id else None,
                "state_valid_at": options.live_valid_at.isoformat() if options.live_valid_at else None,
                "calendar_version": calendar_version, "snapshot_id": None, "history_through": None}
+    if job.manual:
+        context.update(trigger="on_demand", request_id=str(job.manual.request_id))
+        if target is not None:
+            context["forecast_at"] = target.isoformat()
     snapshot = None
     if mode == "calendar_only" and not replay:
         try:
@@ -497,7 +525,7 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
         # Use current wall-clock time as simulation origin so observed_counts
         # reflects vehicles that are connected RIGHT NOW, not historical data.
         now = pd.Timestamp(run_at)
-        start_time = _floor_to_sim_step(now, job.sim_dt_hours)
+        start_time = pd.Timestamp(origin) if target is not None else _floor_to_sim_step(now, job.sim_dt_hours)
         # Query active sessions at actual now, NOT at the floored start_time.
         # Sessions that connected after the floor boundary (e.g. at 13:07 when
         # floor is 13:00) would fail start_time <= floored_at and be missed,
@@ -514,7 +542,7 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
             for station, start in sessions:
                 ages.setdefault(str(station), []).append((now - start).total_seconds() / 3600)
             counts = {k: len(v) for k, v in ages.items()}
-        future_only = mode == "calendar_only" or "input_mode" in (job.options or {})
+        future_only = target is not None or mode == "calendar_only" or "input_mode" in (job.options or {})
         if snapshot is not None or replay:
             seed_key = f"{job.id_pilot}/{options.snapshot_id}/{start_time.isoformat()}".encode()
             context["simulation_seed"] = int.from_bytes(hashlib.sha256(seed_key).digest()[:4], "big")
@@ -546,7 +574,7 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
     # Use one clock reading for the lookback, calendar, live count and output
     # grid. Recent history may be entirely empty during a prolonged idle period.
     now = pd.Timestamp(run_at)
-    anchor = now.floor(model.freq)
+    anchor = pd.Timestamp(origin) if target is not None else now.floor(model.freq)
     cutoff = anchor - (model.history_steps + 1) * model.delta
     if mode == "calendar_only":
         X, _, _, history = model.format(inference=True, as_of=anchor, with_history=True)

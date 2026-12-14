@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 from sqlalchemy import func
 
+from app.api.routes import on_demand
 from app.services.ev_forecast.api_configuration import check_job, protect_version
 from app.services.ev_forecast.snapshots import make_snapshot
 from app.services.ev_forecast.input_modes import ForecastOptions, KINDS
@@ -18,6 +19,7 @@ from app.services.common.constants import GENERIC_CHARGER_ID
 from app.services.common.db_utils import to_response_tz
 
 router = APIRouter(prefix="/forecaster", tags=["forecaster"])
+router.include_router(on_demand.router)
 
 _GENERIC_NOTE = (
     "One or more hours use generic fleet-wide defaults because no charger-specific "

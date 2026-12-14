@@ -54,7 +54,20 @@ For a calendar-only candidate, replace the options with `{"input_mode":"calendar
 
 1. [Evaluate the fit](validation.md) and compare the intended version with alternatives. For production use, prepare a fresh candidate including recent data if the evaluation cutoff is old.
 2. Read `active_version_id` from `GET management`. Send `POST management/activate` with the ready training UUID as `version_id` and the observed active UUID as `expected_active`. Use JSON `null` for the initial expected value. A concurrent change returns 409.
-3. Check the schedule. Enable with `PATCH forecast_job` and `{"enabled":true}` only when ready. Administrators can change `predict_periodicity_minutes` with `PUT /db/forecast_jobs/{job_id}`. Review the latest successful issue and actual input mode.
+3. The model is available [on demand](api.md#generate-on-demand) as soon as activation succeeds. Omit `schedule` to retain the current timer. To activate and update it atomically, include both the desired `schedule` and the previously observed `expected_schedule`. Each contains `enabled` and `predict_periodicity_minutes` (integer, 1–1,440). A changed schedule returns HTTP 409 without modifying the model. To edit scheduling separately, enable with `PATCH forecast_job` and `{"enabled":true}` only when ready. Administrators can change `predict_periodicity_minutes` with `PUT /db/forecast_jobs/{job_id}`. Review the latest successful issue and actual input mode.
 4. To roll back, repeat activation targeting a previous ready training UUID. Use `version_id: null` to restore the original unmanaged job. The schedule is preserved, including any changes made since the first switch.
 
 Generic edits to versioned model settings are rejected. Reuse the recipe and train a new version. Legacy jobs without a promoted version retain their on-demand artifact behavior. A missing promoted artifact needs recovery from backup, a different version or a new fit. An inference does not silently retrain a promoted version.
+
+Example of activating a first candidate with an automatic 15-minute interval. Replace the UUID and match the previous values to the management overview.
+
+```json
+{
+  "version_id": "00000000-0000-4000-8000-000000000001",
+  "expected_active": null,
+  "expected_schedule": {"enabled": false, "predict_periodicity_minutes": 15},
+  "schedule": {"enabled": true, "predict_periodicity_minutes": 15}
+}
+```
+
+Set `schedule.enabled` to false for on-demand use alone. Activation does not trigger an immediate issue. The scheduler refreshes the job registry every minute. The issue interval and the step between predicted values are independent.

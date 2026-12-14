@@ -36,7 +36,7 @@ All paths below are relative to `/forecaster/pilot/{pilot_id}/management`. Each 
 | GET | `/operations/{id}` | Status, configuration and summary. Poll queued or running work. Inspect the error for failed work. |
 | GET | `/operations/{id}/series/{index}` | A ready evaluation issue by zero-based index. Each point includes timestamp, actual, forecast, low, high and quantiles. |
 | POST | `/published` | `{"run_at":"<exact time from issues>"}` returns an operational curve and reconstructed actuals. Future actuals are null. |
-| POST | `/activate` | `{"version_id":"<ready training UUID>","expected_active":null}` for a first switch. Supply the current ID on subsequent changes. A null target restores original model settings. |
+| POST | `/activate` | `{"version_id":"<ready training UUID>","expected_active":null}` for a first switch. Supply the current ID on subsequent changes. A null target restores original model settings. Optionally set the schedule in the same transaction as described in [activation](training.md). |
 
 HTTP 403 indicates insufficient rights, 404 an unknown operation, issue or index, 409 a configuration conflict and 422 invalid input. A 202 response can still lead to a failed operation. The overview lists up to 100 recent operations plus the active fit, 100 snapshots and 96 issue times. Keep operation IDs for older results.
 
@@ -59,6 +59,50 @@ api "$P/total_energy?tz=UTC"
 
 The default response zone is the pilot zone. An empty array means there are no published rows. The latest available issue can predate the current version or a skipped run. Check `origin_time`, `forecast_context.version_id`, `model`, `input_mode` and `reason`. Quantiles use string keys such as `"0.1"` and `"0.9"` and can be fractional. The energy endpoint returns point values. These reads never start training, issue a forecast or trigger a charging decision.
 
+
+## Generate on demand
+
+An administrator or the pilot's authenticated owner (user or user-adv) can run the configured job even when the schedule is off. Guest access is excluded. The inference worker consumes the normal `celery` queue. No changes to charging control, automatic scheduling, model selection or training candidates are made. Legacy jobs can still build a missing artifact from their session history. Managed versions use the activated fit.
+
+Use the `api` helper and `P` from the beginning of this page. For a fresh operational forecast, send an empty POST. After success the same issue is available through the latest-curve endpoints until another issue supersedes it.
+
+```sh
+api "$P/forecast" -d '{}'
+```
+
+For a specific **first point**, send an ISO 8601 timestamp with an explicit offset. For example, choose a future date and the correct local offset for the site.
+
+```sh
+api "$P/forecast" -d '{"forecast_at":"2026-12-18T14:00:00+01:00","wait_seconds":30}'
+```
+
+With a 15-minute output grid and 96 steps, the first timestamp is 14:00 and the last is 13:45 the next day (assuming no clock change). The request runs immediately. Its curve is stored separately under its request ID, preserving the current operational forecast. The timestamp must lie on the configured grid. Historical starts require a managed version and inputs available at the requested origin. Use a backtest for historical evaluation.
+
+| Input situation | Result |
+|---|---|
+| Calendar only | Compute using the selected frozen history and calendar at the requested times. |
+| Live, next step | Use the available live state with the job's usual freshness rules. |
+| Live, start requires future observations | Use the configured calendar fallback. Without one, return HTTP 409 and `future_live_data_unavailable`. |
+| Missing or stale watermark | Follow the existing skip or fallback setting. |
+
+Check `forecast_context.requested_model`, `model`, `input_mode` and `reason` for fallback use. A skip never substitutes an older forecast. The optional `expected_active` UUID guards against requesting a model after another operator switches it. Supply JSON null to require an unmanaged job.
+
+**Response and polling**
+
+- HTTP 200 returns `status: ready`, `request_id`, `pilot_id`, actual `run_at`, grid `origin_time`, `forecast_context` and ordered `points` with `timestamp`, `occupancy`, `energy_kWh` and occupancy `quantiles`. Fields unavailable for that model are null. Times are returned in the pilot zone.
+- The default and maximum wait are 30 seconds. Set `wait_seconds` to 0 for immediate acknowledgement. A pending HTTP 202 carries `request_id`, `pilot_id`, `status` and a `Retry-After` header. Poll the returned ID on the same pilot. The worker has five minutes to complete. A slow or missing worker can return HTTP 503. Allow the client and intermediary timeouts to exceed the requested wait.
+- Concurrent identical requests share the same in-flight calculation. A conflicting in-flight request, model switch or unavailable input returns HTTP 409. An invalid grid time, missing offset or out-of-range wait returns HTTP 422. Only the job's configured model and horizon are used.
+
+```sh
+reply=$(api "$P/forecast" -d '{"wait_seconds":0}')
+id=$(printf '%s' "$reply" | jq -er .request_id)
+while printf '%s' "$reply" | jq -e '.status=="queued" or .status=="running"' >/dev/null
+do
+  sleep 2
+  reply=$(api "$P/forecast/$id") || break
+done
+printf '%s\n' "$reply" | jq .
+```
 
 ## Register chargers from a file
 

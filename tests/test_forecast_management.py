@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.routes import forecast_management as routes
-from app.api.routes import forecaster
+from app.api.routes import forecaster, on_demand
 from app.celery_apps.worker import celery_app
 from app.models import (
     Owners,
@@ -26,7 +26,7 @@ from test_forecast_input_modes import isolated_db as isolated_db
 
 def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
     factory, engine = isolated_db
-    for m in (routes, forecaster):
+    for m in (routes, forecaster, on_demand):
         monkeypatch.setattr(m, "SessionLocal", factory)
     monkeypatch.setattr(pipeline, "forecast_artifacts_dir", lambda: tmp_path)
     queued = []
@@ -213,6 +213,7 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
         db.rollback()
         assert db.query(EvPilotForecastTimeseries).count() == 96
         lost = mg.enqueue(db, pilot, "train", v["config"])
+        assert queued.pop() == (mg.QUEUE, lost.id)
         lost.updated_at = mg.now() - timedelta(hours=2)
         db.commit()
         mg.schedule_training(db)
@@ -220,8 +221,183 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
         assert lost.status == "failed"
         mg.execute(db, lost.id)
         assert lost.status == "failed"
-    assert switch(None, v["id"])["model"] == "sim"
+    # Atomic switch + timer, with optimistic locking independent of inference.
+    previous = client.get(root).json()
+    schedule = {"enabled": False, "predict_periodicity_minutes": 15}
+    body = {
+        "version_id": reg["id"],
+        "expected_active": v["id"],
+        "expected_schedule": {k: previous[k] for k in schedule},
+        "schedule": schedule,
+    }
+    assert (
+        client.post(
+            root + "/activate",
+            json={**body, "schedule": {**schedule, "predict_periodicity_minutes": 0}},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            root + "/activate", json={**body, "expected_schedule": schedule}
+        ).status_code
+        == 409
+    )
+    assert client.get(root).json()["active_version_id"] == v["id"]
+    changed = post("/activate", body)
+    assert not changed["enabled"] and changed["predict_periodicity_minutes"] == 15
+    endpoint = url + "/forecast"
+    assert client.post(endpoint, json={"expected_active": v["id"]}).status_code == 409
+    assert client.post(endpoint, json={"kind": "sim"}).status_code == 422
+
+    def check_request():
+        r = client.post(endpoint, json={"wait_seconds": 0})
+        assert r.status_code == 202, r.text
+        assert r.headers["Retry-After"] == "2"
+        return r.json()["request_id"]
+
+    before = client.get(root).json()
+    request_id = check_request()
+    assert check_request() == request_id
+    assert queued.pop() == ("celery", UUID(request_id)) and not queued
+    path = endpoint + "/" + request_id
+    assert client.get(path).status_code == 202
+    assert client.get(path.replace(str(pilot), str(other))).status_code == 404
+    assert client.get(endpoint + "/" + v["id"]).status_code == 404
+    with factory() as db:
+        on_demand.service.process(db, UUID(request_id))
+        on_demand.service.process(db, UUID(request_id))
+    curve = client.get(path)
+    assert curve.status_code == 200, curve.text
+    actual = curve.json()
+    assert actual["forecast_context"]["version_id"] == reg["id"]
+    assert actual["forecast_context"]["trigger"] == "on_demand"
+    assert len(actual["points"]) == 96 and len(actual["points"][0]["quantiles"]) == 11
+    assert (
+        client.get(url + "/total_occupancy").json()[0]["forecast_context"]["request_id"]
+        == request_id
+    )
+    after = client.get(root).json()
+    assert len(after["issues"]) == len(before["issues"]) + 1
+    assert not after["enabled"] and after["last_result"] == before["last_result"]
+    assert after["operations"] == before["operations"]
+    future = (mg.now() + timedelta(days=3)).replace(
+        hour=14, minute=0, second=0, microsecond=0
+    )
+    assert (
+        client.post(
+            endpoint, json={"forecast_at": future.replace(tzinfo=None).isoformat()}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            endpoint, json={"forecast_at": future.replace(minute=1).isoformat()}
+        ).status_code
+        == 422
+    )
+    assert client.post(endpoint, json={"wait_seconds": 31}).status_code == 422
+    wanted = {"forecast_at": future.isoformat(), "wait_seconds": 0}
+    requested = client.post(endpoint, json=wanted).json()
+    with factory() as db:
+        on_demand.service.process(db, queued.pop()[1])
+    custom = client.get(endpoint + "/" + requested["request_id"]).json()
+    assert datetime.fromisoformat(custom["points"][0]["timestamp"]) == future
+    assert datetime.fromisoformat(
+        custom["points"][-1]["timestamp"]
+    ) == future + timedelta(minutes=15 * 95)
+    assert len(custom["points"]) == 96 and len(custom["points"][0]["quantiles"]) == 11
+    assert client.get(root).json()["issues"] == after["issues"]
+    pending_id = check_request()
+    queued.pop()
+    assert not switch(v["id"], reg["id"])["enabled"]
+    with factory() as db:
+        on_demand.service.process(db, UUID(pending_id))
+    assert client.get(endpoint + "/" + pending_id).json()["detail"] == "job_changed"
+    assert client.get(path).json() == actual
+
+    def execute_now(name, args, queue, **kw):
+        assert name == "ev_forecast.on_demand" and queue == "celery"
+        with factory() as db:
+            on_demand.service.process(db, UUID(args[0]))
+
+    monkeypatch.setattr(celery_app, "send_task", execute_now)
+    app.dependency_overrides[get_current_user] = lambda: TokenData(
+        owner, "test", "user"
+    )
+    assert (
+        client.post(endpoint, json=wanted).json()["detail"]
+        == "future_live_data_unavailable"
+    )
+    generated = client.post(endpoint)
+    assert generated.status_code == 200, generated.text
+    assert generated.json()["forecast_context"]["model"] == "sim"
+    assert client.get(path).json() == actual
+    app.dependency_overrides[get_current_user] = lambda: TokenData(
+        other, "test", "user"
+    )
+    assert client.post(endpoint).status_code == client.get(path).status_code == 403
+    app.dependency_overrides[get_current_user] = lambda: TokenData(
+        owner, "test", "admin"
+    )
+    with monkeypatch.context() as mock_queue:
+        mock_queue.setattr(
+            celery_app,
+            "send_task",
+            lambda name, args, queue, **kw: queued.append((queue, UUID(args[0]))),
+        )
+        fallback = finish(
+            post(
+                "/train",
+                {
+                    "job": {
+                        "kind": "sim",
+                        "options": {
+                            "input_mode": "live",
+                            "snapshot_id": snapshot,
+                            "max_live_age_minutes": 15,
+                            "on_stale": "calendar_only",
+                            "fallback_kind": "sim",
+                        },
+                    },
+                },
+            )
+        )
+    on = post(
+        "/activate",
+        {
+            "version_id": fallback["id"],
+            "expected_active": v["id"],
+            "schedule": {"enabled": True, "predict_periodicity_minutes": 5},
+        },
+    )
+    assert on["enabled"] and on["predict_periodicity_minutes"] == 5
+    fallback_result = client.post(endpoint, json=wanted)
+    assert fallback_result.status_code == 200, fallback_result.text
+    assert (
+        fallback_result.json()["forecast_context"]["reason"]
+        == "future_live_data_unavailable"
+    )
+    assert fallback_result.json()["forecast_context"]["input_mode"] == "calendar_only"
+    assert (
+        datetime.fromisoformat(fallback_result.json()["points"][0]["timestamp"])
+        == future
+    )
+    assert switch(None, fallback["id"])["model"] == "sim"
+    assert client.get(root).json()["enabled"]
+    with monkeypatch.context() as mock_queue:
+        mock_queue.setattr(celery_app, "send_task", lambda *a, **k: None)
+        req = check_request()
+        with factory() as db:
+            op = db.get(ForecastOperation, UUID(req))
+            op.created_at = mg.now() - timedelta(minutes=6)
+            db.commit()
+        assert client.get(endpoint + "/" + req).status_code == 503
+        with factory() as db:
+            on_demand.service.process(db, UUID(req))
+            assert db.get(ForecastOperation, UUID(req)).status == "failed"
     app.dependency_overrides[get_current_user] = lambda: TokenData(
         owner, "test", "guest"
     )
     assert client.get(root).status_code == 403
+    assert client.post(endpoint).status_code == client.get(path).status_code == 403

@@ -67,6 +67,7 @@ def overview(ctx=Depends(scope)):
     ops = db.scalars(
         select(ForecastOperation)
         .filter_by(id_pilot=pilot.id)
+        .where(ForecastOperation.kind.in_(("train", "backtest")))
         .order_by(ForecastOperation.created_at.desc())
         .limit(100)
     ).all()
@@ -100,6 +101,7 @@ def overview(ctx=Depends(scope)):
         summaries.append(item)
     return {
         "active_version_id": row.active_version_id,
+        "predict_periodicity_minutes": row.predict_periodicity_minutes,
         "capacity": _pilot_capacity(db, pilot.id),
         "enabled": row.enabled,
         "model": row.kind,
@@ -228,10 +230,18 @@ def read_published(payload: Published, ctx=Depends(scope)):
     ]
 
 
+class Schedule(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+    predict_periodicity_minutes: int = Field(ge=1, le=1440)
+
+
 class Switch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version_id: UUID | None
     expected_active: UUID | None
+    schedule: Schedule | None = None
+    expected_schedule: Schedule | None = None
 
 
 @router.post("/activate")
@@ -241,6 +251,11 @@ def activate(payload: Switch, ctx=Depends(scope)):
     row = job(db, pilot, lock=True)
     if row.active_version_id != payload.expected_active:
         raise HTTPException(409, "Active version changed. Reload before switching.")
+    if payload.expected_schedule and any(
+        getattr(row, key) != value
+        for key, value in payload.expected_schedule.model_dump().items()
+    ):
+        raise HTTPException(409, "Schedule changed. Reload before switching.")
     if payload.version_id:
         target = operation(db, pilot, payload.version_id)
         if (
@@ -264,11 +279,15 @@ def activate(payload: Switch, ctx=Depends(scope)):
         setattr(row, key, value)
     if watermark:
         row.options = {**(row.options or {}), "live_valid_at": watermark}
+    if payload.schedule:
+        row.enabled = payload.schedule.enabled
+        row.predict_periodicity_minutes = payload.schedule.predict_periodicity_minutes
     row.active_version_id = payload.version_id
     row.updated_at = mg.now()
     db.commit()
     return {
         "active_version_id": row.active_version_id,
         "enabled": row.enabled,
+        "predict_periodicity_minutes": row.predict_periodicity_minutes,
         "model": row.kind,
     }

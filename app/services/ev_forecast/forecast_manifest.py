@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Optional
 from uuid import UUID
@@ -8,6 +9,14 @@ from uuid import UUID
 import yaml
 
 ForecastKind = Literal["reg", "reg_prob", "sim", "timestral"]
+
+
+@dataclass
+class ManualIssue:
+    """The worker owns the transaction for these points."""
+    request_id: UUID
+    first_target: datetime | None
+    points: list = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -31,6 +40,7 @@ class ForecastJob:
     options: dict | None = None
     version_id: UUID | None = None
     guard_active: bool = False
+    manual: ManualIssue | None = None
 
 
 def forecast_artifacts_dir() -> Path:
@@ -50,6 +60,32 @@ def manifest_path() -> Path:
     return Path(__file__).resolve().parent / "ev_total_forecast_jobs.yaml"
 
 
+def job_from_row(row) -> ForecastJob:
+    """Take one consistent job snapshot for scheduled or on-demand inference."""
+    kind = str(row.kind).lower()
+    if kind not in ("reg", "reg_prob", "sim", "timestral"):
+        raise ValueError("Unsupported forecast model")
+    return ForecastJob(
+        id=row.job_id,
+        id_pilot=row.id_pilot,
+        enabled=row.enabled,
+        predict_periodicity_minutes=row.predict_periodicity_minutes,
+        artifact_path=row.artifact_path,
+        kind=kind,  # type: ignore[arg-type]
+        sim_steps=row.sim_steps,
+        sim_dt_hours=row.sim_dt_hours,
+        sim_power_kw=row.sim_power_kw,
+        freq=row.freq,
+        timezone=row.timezone,
+        cal_fraction=row.cal_fraction,
+        options=row.options,
+        version_id=row.active_version_id,
+        guard_active=True,
+        horizon=row.horizon,
+        lags=([int(x) for x in row.lags] if isinstance(row.lags, list) else None),
+    )
+
+
 def _jobs_from_db() -> list[ForecastJob]:
     """Load forecast jobs from the database. Returns empty list on any error."""
     try:
@@ -59,32 +95,7 @@ def _jobs_from_db() -> list[ForecastJob]:
         db = SessionLocal()
         try:
             rows = db.query(ForecastJobDB).all()
-            jobs: list[ForecastJob] = []
-            for row in rows:
-                kind = str(row.kind).lower()
-                if kind not in ("reg", "reg_prob", "sim", "timestral"):
-                    continue
-                jobs.append(
-                    ForecastJob(
-                        id=row.job_id,
-                        id_pilot=row.id_pilot,
-                        enabled=row.enabled,
-                        predict_periodicity_minutes=row.predict_periodicity_minutes,
-                        artifact_path=row.artifact_path,
-                        kind=kind,  # type: ignore[arg-type]
-                        sim_steps=row.sim_steps,
-                        sim_dt_hours=row.sim_dt_hours,
-                        sim_power_kw=row.sim_power_kw,
-                        freq=row.freq,
-                        timezone=row.timezone,
-                        cal_fraction=row.cal_fraction,
-                        options=row.options,
-                        version_id=row.active_version_id,
-                        guard_active=True,
-                        horizon=row.horizon,
-                        lags=([int(x) for x in row.lags] if isinstance(row.lags, list) else None),
-                    )
-                )
+            jobs = [job_from_row(row) for row in rows if str(row.kind).lower() in ("sim", "reg", "reg_prob", "timestral")]
             return jobs
         finally:
             db.close()
