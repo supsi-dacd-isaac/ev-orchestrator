@@ -2,6 +2,14 @@
 
 An operator can ask how many vehicles will be connected at a site every 15 minutes for the next day, without requesting charging actions. Each pilot has its own job. Use [on-demand generation](api.md#generate-on-demand), optionally combined with a schedule. A read returns the latest **published** series and never runs a model.
 
+## Interpreting a forecast point
+
+Each timestamp marks the **end** of an interval. The point labelled 14:00 on a quarter-hour grid covers 13:45 up to 14:00. Occupancy is the sum of connected vehicle-minutes divided by 15. A vehicle present for the full interval and another present for six minutes give 1.4 vehicles. Energy is the kWh delivered in that same interval. A 2 kWh delivery is reported as 2 kWh. No power column is emitted. Timestral provides only occupancy. Other output frequencies use their own step duration.
+
+The first point ends one step after the origin. A 96-point curve starting at 14:00 therefore describes 24 hours from 13:45 through 13:45 the following day in the absence of a clock change. Intervals have constant elapsed duration across changes of UTC offset. Live counts at the issue time can still be inputs. A vehicle can disconnect during the next interval, so that count is not a lower bound on the interval average.
+
+**Upgrade note.** Refit earlier SIM, regression and probabilistic regression versions before use. Their saved targets are incompatible with these intervals. Prepare Timestral again and repeat evaluation with the interval-based context. Existing sessions and snapshots can be reused. Older benchmark results and published rows describe different targets and should be kept separate.
+
 ## Choose a pilot model
 
 | Model | Best first experiment | Live inputs | Frozen history | Pilot output |

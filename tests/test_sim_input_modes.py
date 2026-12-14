@@ -46,7 +46,7 @@ def test_live_uses_elapsed_connection_to_condition_time_and_energy():
 
     assert fresh.connected_evs.to_list() == [1] * 5
     assert fresh.energy_delivered_kwh.iloc[0] == 1
-    assert aged.connected_evs.to_list() == [1, 1, 1, 0, 0]
+    assert aged.connected_evs.to_list() == [1, 1, 1, 1, 0]
     assert aged.energy_delivered_kwh.eq(0).all()
 
 
@@ -57,7 +57,7 @@ def test_live_censors_over_age_sessions_and_tracks_unknown_stations():
     forecast = model.predict(steps=5, dt_hours=0.125, start_time=origin,
                              observed_ages={"new": [10.0]})
 
-    assert forecast.connected_evs.to_list() == [1, 0, 0, 0, 0]
+    assert forecast.connected_evs.to_list() == [1, 1, 0, 0, 0]
     assert forecast.energy_delivered_kwh.eq(0).all()
     assert model.counts() == {"a": 0}
 
@@ -91,8 +91,8 @@ def test_calendar_only_warms_up_overnight_from_fitted_data():
 
 
 @pytest.mark.parametrize(("origin", "first_empty"), [
-    ("2026-03-29 01:30Z", 12),
-    ("2026-10-25 02:30Z", 4),
+    ("2026-03-29 01:30Z", 13),
+    ("2026-10-25 02:30Z", 5),
 ])
 def test_calendar_only_warm_up_counts_elapsed_hours_through_dst(origin, first_empty):
     starts = pd.date_range("2025-12-06 23:45", periods=12, freq="W-SAT", tz=TIMEZONE)
@@ -100,7 +100,7 @@ def test_calendar_only_warm_up_counts_elapsed_hours_through_dst(origin, first_em
     origin = pd.Timestamp(origin)
     forecast = model.predict(steps=16, dt_hours=0.25, start_time=origin, input_mode="calendar_only")
 
-    assert forecast.index.equals(pd.date_range(origin, periods=16, freq="15min"))
+    assert forecast.index.equals(pd.date_range(origin + pd.Timedelta(minutes=15), periods=16, freq="15min"))
     assert forecast.connected_evs.to_list() == [1] * first_empty + [0] * (16 - first_empty)
 
 

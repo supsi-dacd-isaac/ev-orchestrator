@@ -30,7 +30,7 @@ def test_sim_forecasts_one_day():
     start = pd.Timestamp("2026-05-09", tz="UTC")
     result = model.predict(steps=96, dt_hours=0.25, start_time=start)
 
-    assert result.index.equals(pd.date_range(start, periods=96, freq="15min"))
+    assert result.index.equals(pd.date_range(start + pd.Timedelta(minutes=15), periods=96, freq="15min"))
     assert np.isfinite(result[["connected_evs", "energy_delivered_kwh"]]).all().all()
 
 
@@ -138,6 +138,9 @@ def test_reg_prob_refits_the_same_full_history_as_reg(monkeypatch, threads):
 
 def test_reg_prob_backtest_is_causal_and_calibrates_every_origin_once(monkeypatch):
     sessions = _sessions()
+    # Span both the last fitted interval end and the first holdout issue.
+    sessions.loc[37, "end_time_connection"] = sessions.loc[37, "start_time"] + pd.Timedelta("7h")
+    sessions.loc[37, "duration_connection"] = 7.0
     model = ForecasterRegProb(
         sessions, freq="1h", horizon=5, timezone="Europe/Brussels", quantiles=[0.5],
     )
@@ -157,7 +160,7 @@ def test_reg_prob_backtest_is_causal_and_calibrates_every_origin_once(monkeypatc
         active = sessions[(sessions.start_time < issue) & (sessions.end_time_connection > issue)]
         cutoff = issue if active.empty else active.start_time.min()
         known = np.column_stack([
-            X.index[:stop] + (lead + 1) * model.delta <= cutoff
+            X.index[:stop] + lead * model.delta <= cutoff
             for lead in range(1, model.horizon + 1)
         ])
         np.testing.assert_array_equal(fits[-1], energy.iloc[:stop].to_numpy()[known])
@@ -317,8 +320,8 @@ def test_forecast_bounds_preserve_quantiles_and_separate_energy_units():
         "energy_q0.9": [24.0, -1.0, 21.5],
         "step": [1, 2, 3],
     })
-    pred = pipeline._apply_reg_post_processing(raw, current_occupancy=11, capacity=10)
-    np.testing.assert_array_equal(pred.presence, [10, 0, 10])
+    pred = pipeline._apply_reg_post_processing(raw, capacity=10)
+    np.testing.assert_array_equal(pred.presence, [1.2, 0, 10])
     values = pred.filter(like="presence_q").to_numpy()
     np.testing.assert_array_equal(values, [[0, 0.3, 10], [0, 0, 4.5], [0.2, 8.25, 10]])
     assert (np.diff(values, axis=1) >= 0).all()
@@ -329,10 +332,10 @@ def test_forecast_bounds_preserve_quantiles_and_separate_energy_units():
     assert pipeline._quantile_dict_from_row(pred.iloc[0]) == {
         "presence_q0.01": 0.0, "presence_q0.5": 0.3, "presence_q0.99": 10.0, "energy_q0.9": 24.0,
     }
-    empty = pipeline._apply_reg_post_processing(raw, current_occupancy=0, capacity=0)
+    empty = pipeline._apply_reg_post_processing(raw, capacity=0)
     assert (empty.filter(like="presence") == 0).all().all()
     with pytest.raises(ValueError, match="capacity"):
-        pipeline._apply_reg_post_processing(raw, 0, -1)
+        pipeline._apply_reg_post_processing(raw, -1)
 
 
 @pytest.mark.parametrize("kind", ["reg", "reg_prob"])

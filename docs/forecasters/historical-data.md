@@ -1,6 +1,6 @@
 # Data contract and cadence
 
-Occupancy at time t counts sessions with `start_time <= t < end_time`. A vehicle that has finished charging but remains plugged in still counts. A live open session has no disconnection time. Historical fits use completed sessions and final energy. Supply one row per connection, including zero-energy visits. Never substitute charge duration for connection duration.
+Forecast occupancy is the [time-weighted mean over the preceding interval](README.md#interpreting-a-forecast-point). The instantaneous live input at time t counts sessions with `start_time <= t < end_time`. A vehicle that has finished charging but remains plugged in still counts. A live open session has no disconnection time. Historical fits use completed sessions and final energy. Supply one row per connection, including zero-energy visits. Never substitute charge duration for connection duration.
 
 Register each charger in the correct pilot. Set `plugs` to its simultaneous vehicle capacity. A non-numeric legacy connector label counts as one. Where registration cannot represent the site limit, supply `options.capacity`. Inspect occupancy above capacity, repeated starts, unusually long connections, missing days and time-zone offsets before training. A blank part of the log can look like an empty site.
 

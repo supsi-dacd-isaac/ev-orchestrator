@@ -9,17 +9,12 @@ import pandas as pd
 
 from . import celery_pipeline as pipeline
 from .site_calendar import SiteCalendar
+from .intervals import interval_values
 
 
-def occupancy(df, grid):
-    """Instantaneous occupancy, with a departure at t excluded from the count."""
-    start = pd.DatetimeIndex(pd.to_datetime(df.start_time, utc=True)).sort_values()
-    end = (
-        pd.DatetimeIndex(pd.to_datetime(df.end_time_connection, utc=True))
-        .dropna()
-        .sort_values()
-    )
-    return start.searchsorted(grid, side="right") - end.searchsorted(grid, side="right")
+def occupancy(df, grid, step=pd.Timedelta(minutes=15)):
+    """Time-weighted occupancy over each preceding interval, including partial visits."""
+    return interval_values(df.start_time, df.end_time_connection, grid, step)
 
 
 def score(actual, forecast, quantiles):
@@ -83,7 +78,7 @@ def evaluate(db, job, config, progress):
 
     frame = pd.concat(frames, ignore_index=True)
     times = pd.DatetimeIndex(frame.time).tz_convert(job.timezone)
-    truth = occupancy(actuals, times)
+    truth = occupancy(actuals, times, step)
     point = frame.presence.to_numpy(dtype=float)
     qs = {
         float(c[10:]): frame[c].to_numpy(dtype=float)

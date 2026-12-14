@@ -9,6 +9,8 @@ import pandas as pd
 import numpy as np
 from typing import Optional, Tuple
 
+from .intervals import interval_values
+
 def station_capacities_by_sweepline(
     df: pd.DataFrame,
     start_col: str = 'start_time',
@@ -103,8 +105,8 @@ def generate_ev_timeseries(
     Generate time series of total EV presence and energy consumed from charging session data.
     
     This function creates a time series DataFrame containing:
-    - 'presence': Total number of EVs connected at each time step
-    - 'energy_consumed': Energy consumed during each time step (assuming constant charging rates)
+    - 'presence': Mean connected vehicles over the preceding step
+    - 'energy_consumed': Energy consumed during the preceding time step (assuming constant charging rates)
     
     All internal calculations are done in UTC to avoid DST issues, then converted
     to the requested timezone at the end.
@@ -130,7 +132,7 @@ def generate_ev_timeseries(
     -------
     pd.DataFrame
         Time series DataFrame with DatetimeIndex and columns:
-        - 'presence': Number of EVs connected at each time step
+        - 'presence': Mean connected vehicles over the preceding step
         - 'energy_consumed': Energy consumed (kWh) during each time step
     """
     sessions = df.copy()
@@ -165,51 +167,12 @@ def generate_ev_timeseries(
     time_index_utc = pd.date_range(start=ts_start, end=ts_end, freq=freq, tz='UTC')
     freq_td = pd.Timedelta(freq)
     
-    # Initialize output arrays
-    presence = np.zeros(len(time_index_utc))
-    energy_consumed = np.zeros(len(time_index_utc))
-    
-    # Convert to numpy for faster processing
-    start_times = sessions[start_time_col].values
-    end_times = sessions[end_time_col].values
-    charging_rates = sessions['charging_rate_kw'].values
-    
-    # For each time step, calculate presence and energy
-    for i, t in enumerate(time_index_utc):
-        t_np = t.to_numpy()
-        t_next_np = (t + freq_td).to_numpy()
-        
-        # Find sessions that overlap with this time interval [t, t+freq)
-        # A session overlaps if: start < t+freq AND end > t
-        active_mask = (start_times < t_next_np) & (end_times > t_np)
-        
-        # Count presence (number of active sessions)
-        presence[i] = active_mask.sum()
-        
-        # Calculate energy consumed in this interval
-        if active_mask.any():
-            active_starts = start_times[active_mask]
-            active_ends = end_times[active_mask]
-            active_rates = charging_rates[active_mask]
-            
-            # Overlap start = max(session_start, interval_start)
-            overlap_starts = np.maximum(active_starts, t_np)
-            # Overlap end = min(session_end, interval_end)
-            overlap_ends = np.minimum(active_ends, t_next_np)
-            
-            # Duration of overlap in hours
-            overlap_hours = (overlap_ends - overlap_starts).astype('timedelta64[s]').astype(float) / 3600
-            overlap_hours = np.maximum(overlap_hours, 0)
-            
-            # Energy = rate * overlap_duration
-            energy_consumed[i] = (active_rates * overlap_hours).sum()
-    
-    # Create result DataFrame
+    # All labels are right edges. Partially occupied bins remain fractional.
+    columns = (sessions[start_time_col], sessions[end_time_col], time_index_utc, freq_td)
     result = pd.DataFrame({
-        'presence': presence.astype(int),
-        'energy_consumed': energy_consumed
+        'presence': interval_values(*columns),
+        'energy_consumed': interval_values(*columns, rates_kw=sessions['charging_rate_kw']),
     }, index=time_index_utc)
-    
     result.index.name = 'time'
     
     # Convert index to requested timezone (safe conversion from UTC)

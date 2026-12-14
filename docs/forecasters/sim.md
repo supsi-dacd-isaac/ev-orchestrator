@@ -28,11 +28,11 @@ flowchart LR
 
 ## Outputs and limits
 
-The timestamp grid is anchored at the configured step boundary. With an explicit input mode, the first published timestamp is `origin_time + sim_dt_hours` and there are `sim_steps` rows. Legacy live jobs that omit `input_mode` begin at `origin_time`. Within the simulator, a row labelled $t$ reflects occupancy **after** processing the step beginning at $t$. Its kWh field sums $\min(E_{\mathrm{remaining}},P\Delta)$ over vehicles still connected after that step. This is a model-derived energy estimate for the remaining state.
+The first timestamp ends the first simulated interval at `origin_time + sim_dt_hours`. The simulator sums each vehicle’s connected fraction of the preceding interval and the kWh delivered during it. It computes these values before advancing the state. For example, a vehicle that disconnects after six minutes contributes 0.4 to the quarter-hour average. The vehicle can stay connected with zero energy. Longer steps accumulate substeps of at most 15 minutes. The trajectory has `sim_steps` points.
 
 The worker clips pilot occupancy to zero through the registered capacity or `options.capacity` override. That override sets the published ceiling. Internal admissions use historical charger limits. Capacity increases or changes in usage need representative history. Repeated runs can vary in live mode. The service publishes no quantiles or calibrated intervals for this model.
 
-There is no fixed minimum number of weeks for `sim`. Build profiles from representative open and quiet days and check for positive finite duration/energy pairs compatible with the configured power. An empty completed history skips training. Sparse profiles and infeasible pairs can make simulated admissions unrepresentative.
+There is no fixed minimum number of weeks for `sim`. Build profiles from representative open and quiet days and check for positive finite durations and nonnegative finite energy values compatible with the configured power. An empty completed history skips training. Sparse profiles and infeasible pairs can make simulated admissions unrepresentative.
 
 ## Configuration example
 

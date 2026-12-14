@@ -60,23 +60,16 @@ def forecast_timestral(
     weights_dir: Path,
     calendar_features: pd.DataFrame | None = None,
     capacity: int,
-    current_occupancy: int | None = None,
 ) -> pd.DataFrame:
     """Forecast the 96 quarter hours following the issue at the end of history.
 
     History holds observed occupancy, through and including the issue. Numeric
     calendar covariates must cover the same timestamps in order, then the entire
-    future grid. The point forecast rounds the median and applies the live count
-    as a floor at the first step. Every output is bounded by zero and capacity.
+    future grid. The point forecast is the continuous median of mean occupancy
+    over the preceding quarter hour. Every output is bounded by zero and capacity.
     """
     if isinstance(capacity, bool) or not isinstance(capacity, Integral) or capacity < 0:
         raise ValueError("Timestral capacity must be a nonnegative integer")
-    if current_occupancy is not None and (
-        isinstance(current_occupancy, bool)
-        or not isinstance(current_occupancy, Integral)
-        or current_occupancy < 0
-    ):
-        raise ValueError("Current occupancy must be a nonnegative integer")
 
     if not isinstance(history, pd.Series) or not 1 <= len(history) <= _MAX_CONTEXT:
         raise ValueError(f"Timestral history must contain 1 to {_MAX_CONTEXT} observations")
@@ -127,9 +120,7 @@ def forecast_timestral(
     if not np.isfinite(bounds).all() or (np.diff(bounds, axis=1) < -1e-5).any():
         raise ValueError("Timestral returned nonfinite or crossing quantiles")
 
-    point = np.rint(bounds[:, _QUANTILES.index(0.5)])
-    if current_occupancy is not None:
-        point[0] = max(point[0], current_occupancy)
+    point = bounds[:, _QUANTILES.index(0.5)]
     bounds = np.maximum.accumulate(np.clip(bounds, 0, capacity), axis=1)
 
     result = pd.DataFrame(bounds, columns=[f"presence_q{level}" for level in _QUANTILES])

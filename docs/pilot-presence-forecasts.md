@@ -2,7 +2,7 @@
 
 For versioned training, evaluation, activation and rollback, use the [forecasting handbook](forecasters/README.md). The direct job examples below apply to unmanaged jobs.
 
-Use [on-demand generation](forecasters/api.md#generate-on-demand) for a single forecast or enable scheduled generation as well. Forecast generation and reads do not dispatch charging actions. A 15-minute job with 96 steps covers one day. The regression and Timestral timestamps start at +15 minutes. When a simulator job explicitly selects an input mode, its first published point is also one step ahead. Legacy simulator jobs without an explicit mode keep their t0 to +23 h 45 min labels.
+Use [on-demand generation](forecasters/api.md#generate-on-demand) for a single forecast or enable scheduled generation as well. Forecast generation and reads do not dispatch charging actions. A 15-minute job with 96 steps covers one day. Each timestamp ends the preceding interval. Occupancy is time-weighted mean connected vehicles. Energy is the total kWh delivered in that interval when available. See [interval semantics and the upgrade note](forecasters/README.md#interpreting-a-forecast-point).
 
 ## Select inputs and model
 
@@ -118,4 +118,4 @@ Apply `app/db/migrations/add_forecast_inputs.sql` followed by `app/db/migrations
 - Install the optional pinned runtime with `uv sync --locked --extra timestral`, or build the service image with `--build-arg INSTALL_TIMESTRAL=true`.
 - Run `python scripts/prepare_ev_timestral.py 123 --weights-dir /path/to/weights` and optionally repeat for 209. This operator step downloads and verifies the pinned model, configuration and licence. Mount that directory read-only into the worker and set `EV_TIMESTRAL_WEIGHTS_DIR` to its in-container path. No checkpoint is downloaded at startup or during inference.
 - Size the worker concurrency and the CPU thread budget for the host, for example with OMP_NUM_THREADS and MKL_NUM_THREADS. The Elettra comparison used four physical cores per process and 96 steps. Serbia performance has not been measured.
-- For a reproducible, forecast-only comparison on an approved session export, run `uv run python -m scripts.evaluate_ev_forecast_modes --help`. It uses a chronological training cutoff, evaluates true instantaneous occupancy and can report separate weekday mornings, weekends, national holidays and the clock-change period.
+- For a reproducible, forecast-only comparison on an approved session export, run `uv run python -m scripts.evaluate_ev_forecast_modes --help`. It uses a chronological training cutoff, evaluates time-weighted interval occupancy and can report separate weekday mornings, weekends, national holidays and the clock-change period.

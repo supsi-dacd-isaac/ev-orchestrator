@@ -307,7 +307,7 @@ def describe_history(db, pilot):
         last=last.isoformat(),
         arrivals=hist.values.tolist(),
         presence=[
-            dict(timestamp=t.isoformat(), actual=int(v))
+            dict(timestamp=t.isoformat(), actual=float(v))
             for t, v in zip(grid, occupancy(df, grid))
         ],
     )

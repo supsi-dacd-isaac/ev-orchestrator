@@ -53,7 +53,7 @@ def test_sim_samples_whole_bins_once_and_preserves_arrivals(width, calendar):
                    for i in range(24)) == 2
     for mode in ("live", "calendar_only"):
         result = model.predict(steps=96, dt_hours=.25, start_time=start, input_mode=mode)
-        assert result.index.equals(pd.date_range(start, periods=96, freq="15min"))
+        assert result.index.equals(pd.date_range(start + pd.Timedelta(minutes=15), periods=96, freq="15min"))
 
 
 def test_sim_two_hour_profile_skips_missing_spring_hour():

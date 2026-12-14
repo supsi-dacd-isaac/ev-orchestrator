@@ -60,6 +60,14 @@ api "$P/total_energy?tz=UTC"
 The default response zone is the pilot zone. An empty array means there are no published rows. The latest available issue can predate the current version or a skipped run. Check `origin_time`, `forecast_context.version_id`, `model`, `input_mode` and `reason`. Quantiles use string keys such as `"0.1"` and `"0.9"` and can be fractional. The energy endpoint returns point values. These reads never start training, issue a forecast or trigger a charging decision.
 
 
+## Reading timestamps
+
+Each timestamp marks the **end** of an interval. The point labelled 14:00 on a quarter-hour grid covers 13:45 up to 14:00. Occupancy is the sum of connected vehicle-minutes divided by 15. A vehicle present for the full interval and another present for six minutes give 1.4 vehicles. Energy is the kWh delivered in that same interval. A 2 kWh delivery is reported as 2 kWh. No power column is emitted. Timestral provides only occupancy. Other output frequencies use their own step duration.
+
+The first point ends one step after the origin. A 96-point curve starting at 14:00 therefore describes 24 hours from 13:45 through 13:45 the following day in the absence of a clock change. Intervals have constant elapsed duration across changes of UTC offset. Live counts at the issue time can still be inputs. A vehicle can disconnect during the next interval, so that count is not a lower bound on the interval average.
+
+For new curves, `forecast_context.interval_label` is `end`, `interval_minutes` gives the width and `occupancy_aggregation` is `time_weighted_mean`. The optional energy measure is `sum_kWh`. Rows without these fields may use older conventions.
+
 ## Generate on demand
 
 An administrator or the pilot's authenticated owner (user or user-adv) can run the configured job even when the schedule is off. Guest access is excluded. The inference worker consumes the normal `celery` queue. No changes to charging control, automatic scheduling, model selection or training candidates are made. Legacy jobs can still build a missing artifact from their session history. Managed versions use the activated fit.

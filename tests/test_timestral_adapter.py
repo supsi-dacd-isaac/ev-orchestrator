@@ -64,9 +64,9 @@ def input_grid():
 
 def test_forecast_bounds_point_and_cpu_cache(model, weights, input_grid):
     history, future = input_grid
-    result = adapter.forecast_timestral(history, future, weights_dir=weights, capacity=6, current_occupancy=9)
+    result = adapter.forecast_timestral(history, future, weights_dir=weights, capacity=6)
     assert result.time.tolist() == list(future)
-    assert result.presence.tolist() == [6, *([2] * 95)]
+    np.testing.assert_array_equal(result.presence, model.values[0, 0, :, LEVELS.index(0.5)].clip(0, 6))
     assert result.columns.tolist() == ["time", "presence", *(f"presence_q{level}" for level in LEVELS)]
     np.testing.assert_array_equal(result.iloc[:, 2:].to_numpy(), model.values[0, 0].clip(0, 6))
     assert model.calls[0]["known_covariates"] is None

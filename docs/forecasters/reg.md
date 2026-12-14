@@ -4,7 +4,7 @@ Use `reg` for pilot-level point forecasts of connected vehicles and interval ene
 
 ## Targets and input features
 
-The training data are completed charging sessions with a connection start, connection end and final delivered energy. At a grid timestamp $t$, occupancy is $\sum_i \mathbf{1}[s_i\leq t<e_i]$, where $s_i$ and $e_i$ are the session start and end. The energy label at $t$ allocates each session's final kWh uniformly over its connection duration and sums the shares overlapping $[t,t+\Delta)$, where $\Delta$ is the configured step. This label approximates actual interval consumption from session totals.
+The training data are completed charging sessions with a connection start, connection end and final delivered energy. At timestamp t with step Δ, the occupancy label is the sum of the connection durations overlapping [t − Δ, t), divided by Δ. The energy label sums the shares of each session’s kWh overlapping the same interval, assuming uniform delivery over that connection. Interval kWh from session totals are an approximation when meter readings are unavailable.
 
 | Mode | Features available at emission |
 | --- | --- |
@@ -23,7 +23,7 @@ Historical profile widths of 15, 30, 60 and 120 minutes are supported through `o
 
 ## Outputs and requirements
 
-The origin is the run time floored to the configured grid. The first target is `origin_time + freq` and the last is `origin_time + horizon × freq`. If `horizon` is omitted the regression uses the integer number of steps in 24 hours. The worker rounds occupancy, applies the observed count as a floor at the first live step, then clips occupancy to the pilot capacity. Energy is published in kWh per target interval and is clipped at zero. The occupancy API returns a null quantile map. For empirical prediction intervals see [probabilistic regression](reg_prob.md).
+The origin is the run time floored to the configured grid. The first target is `origin_time + freq` and the last is `origin_time + horizon × freq`. If `horizon` is omitted the regression uses the integer number of steps in 24 hours. The worker preserves fractional occupancy and clips it to zero through pilot capacity. Current connected counts remain live inputs. Lagged occupancy and historical profiles use interval means. Energy is published in kWh per target interval and is clipped at zero. The occupancy API returns a null quantile map. For empirical prediction intervals see [probabilistic regression](reg_prob.md).
 
 Training needs enough usable grid rows for the selected lag and rolling features and at least one origin with a complete target horizon. There is no universal minimum history duration. A live job also needs reliable recent session data to represent current occupancy. A calendar-only job can operate while the live feed is absent and depends on the selected export for scale and historical patterns.
 

@@ -136,8 +136,8 @@ def test_export_worker_and_http_results(isolated_db,monkeypatch,tmp_path):
         ts_job=replace(job,kind="timestral",horizon=96,options={"history_weeks":2,"calendar":{"country":"BE"}})
         assert pipeline.run_forecast_job(db,replace(ts_job,options={"history_weeks":12}),issue_time=issue)["reason"]=="insufficient_timestral_history"
         monkeypatch.setattr(adapter,"get_timestral_weights_dir",lambda size:tmp_path)
-        def infer(series, future, *, weights_dir, calendar_features, capacity, current_occupancy):
-            assert capacity==2 and current_occupancy==1 and len(series)==2*7*96
+        def infer(series, future, *, weights_dir, calendar_features, capacity):
+            assert capacity==2 and len(series)==2*7*96
             assert list(calendar_features)==["hour","weekday","weekend","public_holiday","dst"]
             assert len(future)==96 and future[0]==series.index[-1]+pd.Timedelta(minutes=15)
             return pd.DataFrame({"time":future, "presence":np.ones(96), **{

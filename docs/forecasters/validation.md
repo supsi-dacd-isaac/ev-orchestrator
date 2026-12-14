@@ -17,14 +17,14 @@ Poll `GET management/operations/{id}`. Read `summary.metrics.all`, `summary.by_s
 
 | Metric | Interpretation |
 | --- | --- |
-| n | Number of evaluated targets. Overlapping forecasts can score the same actual instant at different leads. |
+| n | Number of evaluated targets. Overlapping forecasts can score the same observed interval at different leads. |
 | MAE | Mean absolute vehicle-count error. Lower is better. |
 | RMSE | Square root of mean squared error. Large misses count more. |
 | Bias | Mean forecast minus measured occupancy. Negative means underprediction. |
 | Pinball | Mean quantile loss across the returned levels and targets. For strict comparisons use the same levels. Timestral and reg_prob supply different grids. |
-| P10–90 coverage | Fraction of observations inside the inclusive central interval. Compare with 80% and inspect the interval width. Discrete zero-heavy counts can inflate coverage. |
+| P10–90 coverage | Fraction of observations inside the inclusive central interval. Compare with 80% and inspect the interval width. Zero-heavy observations can inflate coverage. |
 | Median inference seconds | Median elapsed time of a replay call, including data access. Excludes queue delay and fitting. |
 
-Metrics concern **occupancy**. Groups use target-local weekdays, weekends, public and school holidays, with separate lead-time ranges. Groups can overlap. `n=0` means there is no score. Inspect the first few hours and morning ramp, where a small daily MAE can conceal a timing error.
+Metrics concern **mean occupancy in each preceding interval**. The observed value is computed from exact overlaps with the sessions, including partial visits. Groups use target-local weekdays, weekends, public and school holidays, with separate lead-time ranges. Groups can overlap. `n=0` means there is no score. Inspect the first few hours and morning ramp, where a small daily MAE can conceal a timing error.
 
 Historical replay infers data availability from event timestamps. It does not reproduce late deliveries, the historical feed watermark or automatic stale-mode transitions. A snapshot created later can support retrospective evaluation if the fit is truncated at the historical cutoff. It cannot demonstrate that the export was available then. Missing records can appear as zero presence. Confirm the observation window independently. Use archived published issues to evaluate operational behavior.

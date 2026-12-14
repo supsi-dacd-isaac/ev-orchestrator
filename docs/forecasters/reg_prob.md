@@ -17,7 +17,7 @@ The eleven levels are `0.01`, `0.1`, `0.2`, `0.3`, `0.4`, `0.5`, `0.6`, `0.7`, `
 
 ## Outputs and requirements
 
-- Forecast timestamps start one step after the floored origin. Occupancy bounds are clipped to zero through pilot capacity and remain fractional. The rounded occupancy point gets the first-step live observed floor before clipping. Calendar-only forecasts have no live floor.
+- Each forecast timestamp ends a step. Occupancy point values and quantiles use the preceding interval mean. They remain fractional and are clipped to zero through pilot capacity. Energy labels and calibration residuals use kWh in that same interval.
 - `total_occupancy` exposes the occupancy quantile map. The worker also stores nonnegative energy quantiles. The current `total_energy` endpoint returns the point kWh forecast only.
 - Each range is marginal to one lead. For example, `0.1` to `0.9` is a nominal 80% interval for one time step. Coverage can vary with lead, local hour, clipping and shifts in usage. Check realized coverage on a later period before using the bands for decisions.
 - Beyond the point model's training needs, sufficient usable origins must remain for chronological calibration and earlier fits. If no calibration block has usable training labels, training is skipped. Sparse hours can yield unstable quantiles even when fitting succeeds. A longer representative record helps estimate the tails.

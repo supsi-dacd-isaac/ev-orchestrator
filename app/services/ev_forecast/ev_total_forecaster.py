@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime
 import lightgbm as lgb
 from .input_modes import statistics_minutes
+from .intervals import interval_values
 
 from app.services.ev_forecast.ev_utilities import (
     RECENCY_HALF_LIFE,
@@ -61,7 +62,7 @@ class ForecasterSim:
         ):
             if pd.isna(start) or pd.isna(duration) or pd.isna(energy):
                 continue
-            if not (np.isfinite(duration) and np.isfinite(energy) and duration > 0 and energy > 0):
+            if not (np.isfinite(duration) and np.isfinite(energy) and duration > 0 and energy >= 0):
                 continue
             for key in self._pool_keys(str(station), start):
                 pools.setdefault(key, []).append((duration, energy))
@@ -276,7 +277,7 @@ class ForecasterSim:
                 while attempts < max_resamples and not ok:
                     pair = self._sample_session_pair(s, local)
                     T, E = float(pair[0]), float(pair[1])
-                    ok = (E > 0) and (T > 0) and (E <= p_max_kw * T)
+                    ok = (E >= 0) and (T > 0) and (E <= p_max_kw * T)
                     attempts += (not ok)
                 if not ok:
                     resample_failures += 1
@@ -503,15 +504,28 @@ class ForecasterSim:
             elif observed_counts is not None:
                 self.update(time_index=start_time, observed_stations_evs=observed_counts)
 
+            step = pd.Timedelta(hours=dt_hours)
             for k in range(steps):
-                t = start_time + pd.Timedelta(hours=k * dt_hours)
-                self.sample_new_evs(time_index=t, dt_hours=dt_hours, p_max_kw=power_kw,
-                                    profiles=profiles, calendar=calendar)
-                self.simulate(time_index=t, dt_hours=dt_hours, power_kw=power_kw)
-                evs = [info for station in self.state.values() for info in station.values()]
-                presence.append(len(evs))
-                energy_delivered.append(sum(min(ev["remaining_energy"], power_kw * dt_hours) for ev in evs))
-                times.append(t.tz_localize(None) if naive_calendar_start else t)
+                t = start_time + k * step
+                end = t + step
+                vehicle_hours, energy = 0.0, 0.0
+                # Preserve the arrival grid even for hourly outputs. Integrate
+                # the occupied fraction and charge BEFORE decrementing state.
+                while t < end:
+                    delta = min(end - t, pd.Timedelta(minutes=15))
+                    hours = delta / pd.Timedelta(hours=1)
+                    self.sample_new_evs(time_index=t, dt_hours=hours, p_max_kw=power_kw,
+                                        profiles=profiles, calendar=calendar)
+                    for station in self.state.values():
+                        for ev in station.values():
+                            connected = min(hours, max(0.0, ev["remaining_time"]))
+                            vehicle_hours += connected
+                            energy += min(ev["remaining_energy"], power_kw * connected)
+                    self.simulate(time_index=t, dt_hours=hours, power_kw=power_kw)
+                    t += delta
+                presence.append(vehicle_hours / dt_hours)
+                energy_delivered.append(energy)
+                times.append(end.tz_localize(None) if naive_calendar_start else end)
         finally:
             self.state = saved_state
 
@@ -596,7 +610,7 @@ class ForecasterReg:
         self.model_energy: lgb.LGBMRegressor | None = None
 
     def _signals(self, source, as_of):
-        """Instantaneous connections and energy reported by completed sessions.
+        """Mean occupancy, live counts and energy reported by completed sessions.
 
         A connection is present on [start, end). Neither its final energy nor
         its future departure is available while the connection is open.
@@ -625,7 +639,8 @@ class ForecasterReg:
         cumulative = np.r_[0.0, energy.cumsum()][np.r_[before, n_ends]]
         time = grid.tz_convert(self.timezone)
         return pd.DataFrame({
-            "presence": n_starts - n_ends,
+            "presence": interval_values(starts, ends, grid, self.delta),
+            "instant": n_starts - n_ends,
             "energy": np.diff(cumulative),
         }, index=time)
 
@@ -656,7 +671,7 @@ class ForecasterReg:
             "hour": idx.hour + idx.minute / 60,
             "dayofweek": idx.dayofweek,
             "month": idx.month,
-            "presence_now": ts.presence,
+            "presence_now": ts.instant,
             "energy_completed": ts.energy,
         }
         if self.input_mode == "calendar_only":
@@ -809,9 +824,9 @@ class ForecasterReg:
         )
         energy_targets = energy.to_numpy()[indices]
         if energy_until is not None:
-            # A target at t covers [t, t + delta). An open session's final
+            # A target at t covers [t - delta, t). An open session's final
             # kWh would leak into every overlapping interval, even before issue.
-            known = X.index.take(origins) + (leads + 1) * self.delta <= energy_until
+            known = X.index.take(origins) + leads * self.delta <= energy_until
             if not known.any():
                 raise InsufficientHistoryError("No known energy labels before calibration")
             design = design.loc[known]

@@ -129,7 +129,7 @@ def _load_pickle(path: Path):
 
 def _artifact_key(job: ForecastJob) -> tuple:
     """A profile width change invalidates the fitted statistics, even for frozen snapshots."""
-    version = 5
+    version = 6  # Trailing-interval averages and kWh, labelled at the right edge.
     o = ForecastOptions.model_validate(job.options or {})
     inputs = (o.input_mode, str(o.snapshot_id) if o.input_mode == "calendar_only" else None,
               json.dumps(o.calendar, sort_keys=True), o.use_connection_ages)
@@ -397,15 +397,12 @@ def _pilot_capacity(db: Session, pilot_id: UUID) -> int:
 
 
 def _apply_reg_post_processing(
-    pred: pd.DataFrame, current_occupancy: int | None, capacity: int,
+    pred: pd.DataFrame, capacity: int,
 ) -> pd.DataFrame:
     """Bound published forecasts after calibration, without rounding quantiles."""
     if capacity < 0:
         raise ValueError("Pilot capacity cannot be negative")
     pred = pred.copy()
-    pred["presence"] = pred.presence.round()
-    if current_occupancy is not None:
-        pred.loc[pred.index[0], "presence"] = max(pred.presence.iloc[0], current_occupancy)
     for column in pred.columns:
         if column == "presence" or column.startswith("presence_q"):
             pred[column] = pred[column].clip(lower=0, upper=capacity)
@@ -481,6 +478,8 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
                "version_id": str(job.version_id) if job.version_id else None,
                "state_valid_at": options.live_valid_at.isoformat() if options.live_valid_at else None,
                "calendar_version": calendar_version, "snapshot_id": None, "history_through": None}
+    context.update(interval_minutes=output_step(job).total_seconds() / 60, interval_label="end",
+                   occupancy_aggregation="time_weighted_mean", energy_aggregation="sum_kWh" if kind != "timestral" else None)
     if job.manual:
         context.update(trigger="on_demand", request_id=str(job.manual.request_id))
         if target is not None:
@@ -542,20 +541,17 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
             for station, start in sessions:
                 ages.setdefault(str(station), []).append((now - start).total_seconds() / 3600)
             counts = {k: len(v) for k, v in ages.items()}
-        future_only = target is not None or mode == "calendar_only" or "input_mode" in (job.options or {})
         if snapshot is not None or replay:
             seed_key = f"{job.id_pilot}/{options.snapshot_id}/{start_time.isoformat()}".encode()
             context["simulation_seed"] = int.from_bytes(hashlib.sha256(seed_key).digest()[:4], "big")
             model.rng = np.random.default_rng(context["simulation_seed"])
         pred = model.predict(
-            steps=job.sim_steps + int(future_only),
+            steps=job.sim_steps,
             dt_hours=job.sim_dt_hours,
             power_kw=job.sim_power_kw,
             start_time=start_time,
             observed_counts=counts, observed_ages=ages, input_mode=mode, calendar=calendar,
         )
-        if future_only:
-            pred = pred.iloc[1:]
         cap = options.capacity if options.capacity is not None else _pilot_capacity(db, job.id_pilot)
         pred["connected_evs"] = pred.connected_evs.clip(0, cap)
         if replay:
@@ -596,7 +592,7 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
     capacity = options.capacity if options.capacity is not None else _pilot_capacity(db, job.id_pilot)
     if current is not None and current > capacity:
         logger.warning("Pilot %s has %d open sessions for %d places", job.id_pilot, current, capacity)
-    pred = _apply_reg_post_processing(pred, current, capacity)
+    pred = _apply_reg_post_processing(pred, capacity)
     if replay:
         return pred
     n = _persist_reg_like(
@@ -614,10 +610,9 @@ def _run_timestral(db, job, options, calendar, run_at, context, *, replay=False)
     ).filter(Chargers.id_pilot == job.id_pilot).scalar()
     if known_since is None or known_since > index[0]:
         return {"status": "skipped", "reason": "insufficient_timestral_history", "artifact_trained": False, "rows": 0}
-    df = charging_sessions_to_forecast_df(db, job.id_pilot, end_time_after=index[0], as_of=run_at, include_open=True)
-    starts = pd.DatetimeIndex(pd.to_datetime(df.start_time, utc=True)).sort_values()
-    ends = pd.DatetimeIndex(pd.to_datetime(df.end_time_connection, utc=True)).dropna().sort_values()
-    history = pd.Series(starts.searchsorted(index, side="right") - ends.searchsorted(index, side="right"), index=index)
+    df = charging_sessions_to_forecast_df(db, job.id_pilot, end_time_after=index[0] - pd.Timedelta(minutes=15), as_of=run_at, include_open=True)
+    from .intervals import interval_values
+    history = pd.Series(interval_values(df.start_time, df.end_time_connection, index, "15min"), index=index)
     future = pd.date_range(index[-1] + pd.Timedelta(minutes=15), periods=96, freq="15min")
     features = None
     if options.timestral_calendar:
@@ -634,7 +629,7 @@ def _run_timestral(db, job, options, calendar, run_at, context, *, replay=False)
             features[["site_closed", "site_open"]] = site[["site_closed", "site_open"]]
     cap = options.capacity if options.capacity is not None else _pilot_capacity(db, job.id_pilot)
     pred = forecast_timestral(history, future, weights_dir=get_timestral_weights_dir(options.timestral_size),
-                              calendar_features=features, capacity=cap, current_occupancy=int(df.end_time_connection.isna().sum()))
+                              calendar_features=features, capacity=cap)
     context.update(size_millions=options.timestral_size, history_weeks=options.history_weeks, history_through=index[-1].isoformat())
     if replay:
         return pred

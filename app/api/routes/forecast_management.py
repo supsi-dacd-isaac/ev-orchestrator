@@ -213,15 +213,17 @@ def read_published(payload: Published, ctx=Depends(scope)):
         raise HTTPException(404, "Issue not found")
     grid = pd.DatetimeIndex([p.forecast_time for p in points])
     now = mg.now()
+    context = points[0].forecast_context or {}
+    step = pd.Timedelta(minutes=context.get("interval_minutes", 15))
     sessions = charging_sessions_to_forecast_df(
-        db, pilot.id, end_time_after=grid[0], as_of=now, include_open=True
+        db, pilot.id, end_time_after=grid[0] - step, as_of=now, include_open=True
     )
-    actual = occupancy(sessions, grid)
+    actual = occupancy(sessions, grid, step)
     return [
         {
             "timestamp": p.forecast_time,
             "forecast": p.presence,
-            "actual": int(a) if t <= now else None,
+            "actual": float(a) if t <= now and context.get("interval_label") == "end" else None,
             "low": (p.quantiles_json or {}).get("presence_q0.1"),
             "high": (p.quantiles_json or {}).get("presence_q0.9"),
             "context": p.forecast_context,

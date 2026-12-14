@@ -9,6 +9,7 @@ import pandas as pd
 
 from app.services.ev_forecast.ev_total_forecaster import ForecasterReg, ForecasterRegProb, ForecasterSim
 from app.services.ev_forecast.site_calendar import SiteCalendar
+from app.services.ev_forecast.intervals import interval_values
 
 
 def evaluate():
@@ -38,11 +39,11 @@ def evaluate():
     def truth_at(grid):
         return d.start_time.sort_values().searchsorted(grid,side="right")-d.end_time_connection.sort_values().searchsorted(grid,side="right")
     targets=pd.DatetimeIndex(np.repeat(issues,96))+np.tile(np.arange(1,97),len(issues))*dt
-    truth=truth_at(targets).reshape(-1,96); t0=truth_at(issues)
+    truth=interval_values(d.start_time,d.end_time_connection,targets,dt).reshape(-1,96); t0=truth_at(issues)
     assert not train.empty and truth.max()<=args.capacity
     args.output.mkdir(parents=True,exist_ok=True)
     result={}
-    common=np.broadcast_to(np.arange(96)<95,truth.shape)
+    common=np.ones(truth.shape,dtype=bool)
     weekend=(targets.dayofweek>=5).reshape(-1,96)
     masks={"common":common,"morning":common&(~weekend)&((targets.hour>=7)&(targets.hour<10)).reshape(-1,96),
            "weekend":common&weekend,"holiday":common&site.features(targets).public_holiday.to_numpy(bool).reshape(-1,96),
@@ -73,7 +74,7 @@ def evaluate():
                 x=ForecasterReg(train,freq="15min",horizon=96,timezone=tz)._signals(train,None).presence
                 med=x.groupby([x.index.dayofweek,x.index.hour,x.index.minute]).median()
                 p=med.reindex(list(zip(targets.dayofweek,targets.hour,targets.minute))).fillna(x.median()).to_numpy().reshape(-1,96)
-                record("historical_slot_median",np.rint(p));continue
+                record("historical_slot_median",p);continue
             legacy=mode=="legacy"; clock=mode=="calendar_only"
             cls=ForecasterReg if legacy else ForecasterRegProb
             params=dict(freq="15min",horizon=96,timezone=tz,lgb_params={"n_jobs":3},
@@ -88,8 +89,7 @@ def evaluate():
                 X=X.loc[issues]
                 np.testing.assert_array_equal(X.presence_now,t0)
             pred=model.predict(X,history=history) if legacy else model.predict_pdf(X,history=history)
-            p=np.rint(pred.presence.to_numpy().reshape(-1,96))
-            if not clock:p[:,0]=np.maximum(p[:,0],t0)
+            p=pred.presence.to_numpy().reshape(-1,96)
             if legacy:record("reg_legacy",p)
             else:
                 q=np.clip(np.stack([pred[f"presence_q{q}"].to_numpy().reshape(-1,96) for q in model.quantiles[1:-1]],axis=-1),0,args.capacity)
@@ -105,8 +105,8 @@ def evaluate():
                     active=d[(d.start_time<=t)&(d.end_time_connection>t)]
                     ages={s:((t-ss.start_time).dt.total_seconds()/3600).tolist() for s,ss in active.groupby("station_id")}
                     kw=dict(observed_ages=ages,observed_counts={s:len(v) for s,v in ages.items()})
-                pred=model.predict(start_time=t,steps=97,dt_hours=.25,power_kw=11,input_mode=mode,calendar=site,**kw)
-                rows.append(pred.connected_evs.to_numpy()[1:])
+                pred=model.predict(start_time=t,steps=96,dt_hours=.25,power_kw=11,input_mode=mode,calendar=site,**kw)
+                rows.append(pred.connected_evs.to_numpy())
             record("sim_"+mode,np.stack(rows))
 
 
