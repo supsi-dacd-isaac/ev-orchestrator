@@ -1,4 +1,5 @@
 from pathlib import Path
+import math
 import os
 from dotenv import load_dotenv
 
@@ -13,6 +14,18 @@ def _get_bool_env(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _rest_timeout_seconds() -> float:
+    raw = os.getenv("REST_TIMEOUT_SECONDS", "120")
+    try:
+        seconds = float(raw)
+    except ValueError:
+        raise ValueError("REST_TIMEOUT_SECONDS must be a positive finite number") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("REST_TIMEOUT_SECONDS must be a positive finite number")
+    return seconds
+
+
+REST_TIMEOUT_SECONDS = _rest_timeout_seconds()
 APP_ENV = os.getenv("APP_ENV", "development")
 DATABASE_URL = os.getenv(
     "DATABASE_URL",

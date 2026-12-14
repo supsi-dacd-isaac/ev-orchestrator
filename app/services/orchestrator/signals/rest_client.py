@@ -16,9 +16,12 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app.config import REST_TIMEOUT_SECONDS
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_TIMEOUT_SECONDS = 60.0
+DEFAULT_TIMEOUT_SECONDS = REST_TIMEOUT_SECONDS
+REACHABILITY_TIMEOUT_SECONDS = 60.0
 ALLOWED_URL_SCHEMES = {"http", "https"}
 
 
@@ -111,7 +114,7 @@ def check_rest_reachable(
     base_url: str,
     token: Optional[str],
     auth: Optional[Dict[str, Any]] = None,
-    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    timeout: float = REACHABILITY_TIMEOUT_SECONDS,
 ) -> None:
     """Lightweight reachability check for a rest_api data source.
 

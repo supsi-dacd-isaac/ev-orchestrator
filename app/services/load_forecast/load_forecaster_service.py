@@ -33,14 +33,17 @@ from __future__ import annotations
 
 import copy
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from functools import partial
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
 from app.models import Pilot
+from app.services.common.secrets import SecretDecryptError, SecretsConfigError
 from app.services.orchestrator.constants import (
     BASELOAD_FORECAST_HORIZON_STEPS,
     FORECAST_STEP_MINUTES,
@@ -240,13 +243,14 @@ def _sum_series(
     return summed, series_list[0][1]
 
 
-def _call_forecaster(
+def _prepare_forecaster(
     db: Session,
     pilot: Pilot,
     config: Dict[str, Any],
     start_time: datetime,
     horizon: int,
-) -> ForecastSeries:
+) -> Callable[[], ForecastSeries]:
+    """Resolve credentials on the session's thread before any concurrent HTTP work."""
     source = config.get("source")
     if not source:
         raise SiteForecastError("forecaster config missing 'source'")
@@ -259,13 +263,27 @@ def _call_forecaster(
             f"connection {source!r} must have type 'rest_api' for a forecaster"
         )
 
-    token = resolve_connection_token(db, pilot, connection)
+    try:
+        token = resolve_connection_token(db, pilot, connection)
+    except (SecretsConfigError, SecretDecryptError) as exc:
+        raise SiteForecastError(f"Unable to resolve credentials for {source!r}") from exc
     if not token:
         raise SiteForecastError(
             f"connection {source!r} has no usable token "
             "(missing auth_secret or secret not set)"
         )
 
+    return partial(_call_forecaster, config, connection, token, start_time, horizon)
+
+
+def _call_forecaster(
+    config: Dict[str, Any],
+    connection: Dict[str, Any],
+    token: str,
+    start_time: datetime,
+    horizon: int,
+) -> ForecastSeries:
+    source = config["source"]
     path = config.get("path") or ""
     body_template = config.get("body") or {}
     if not isinstance(body_template, dict):
@@ -315,6 +333,12 @@ def _call_forecaster(
     )
 
 
+def _warn_generation(bundle: SiteLoadBundle, exc: Exception) -> None:
+    warn = f"generation_forecaster failed; treating generation as 0: {exc}"
+    bundle.warnings.append(warn)
+    logger.warning(warn)
+
+
 def fetch_site_load_for_features(
     db: Session,
     pilot_id: Optional[UUID],
@@ -343,15 +367,43 @@ def fetch_site_load_for_features(
     demand_cfg = _get_signal_config(pilot, DEMAND_SIGNAL_KEY)
     gen_cfg = _get_signal_config(pilot, GENERATION_SIGNAL_KEY)
 
-    must_have_demand = need_demand or need_net
-    if must_have_demand:
+    demand = None
+    if need_demand or need_net:
         if demand_cfg is None:
             raise SiteForecastError(
                 "demand_forecaster is not configured for this pilot but the "
                 "policy observation requires demand/net load features"
             )
+        demand = _prepare_forecaster(db, pilot, demand_cfg, start_time, horizon)
+
+    generation = None
+    if need_gen or need_net:
+        if gen_cfg is not None:
+            try:
+                generation = _prepare_forecaster(db, pilot, gen_cfg, start_time, horizon)
+            except (SiteForecastError, ValueError) as exc:
+                _warn_generation(bundle, exc)
+        elif need_net:
+            bundle.warnings.append(
+                "generation_forecaster not configured/enabled; net_demand = demand"
+            )
+        else:
+            raise SiteForecastError(
+                "generation_forecaster is not configured but the policy requires "
+                "generation_forecast"
+            )
+
+    # Keep the two sources independent. Meter requests within one source
+    # stay sequential. Single-source policies never need an extra thread.
+    if demand is not None:
         try:
-            bundle.demand = _call_forecaster(db, pilot, demand_cfg, start_time, horizon)
+            if generation is None:
+                bundle.demand = demand()
+            else:
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="site-pv") as pool:
+                    pv = pool.submit(generation)
+                    bundle.demand = demand()
+                generation = pv.result
         except (SiteForecastError, RestClientError, ValueError) as exc:
             raise SiteForecastError(str(exc)) from exc
         demand_meta = _series_snapshot(bundle.demand)
@@ -360,27 +412,12 @@ def fetch_site_load_for_features(
         )
         bundle.meta["demand"] = demand_meta
 
-    if need_gen or need_net:
-        if gen_cfg is not None:
-            try:
-                bundle.generation = _call_forecaster(
-                    db, pilot, gen_cfg, start_time, horizon
-                )
-                bundle.meta["generation"] = _series_snapshot(bundle.generation)
-            except (SiteForecastError, RestClientError, ValueError) as exc:
-                # Generation optional when computing net: fall back to demand-only.
-                warn = f"generation_forecaster failed; treating generation as 0: {exc}"
-                bundle.warnings.append(warn)
-                logger.warning(warn)
-        elif need_net and bundle.demand is not None:
-            bundle.warnings.append(
-                "generation_forecaster not configured/enabled; net_demand = demand"
-            )
-        elif need_gen:
-            raise SiteForecastError(
-                "generation_forecaster is not configured but the policy requires "
-                "generation_forecast"
-            )
+    if generation is not None:
+        try:
+            bundle.generation = generation()
+            bundle.meta["generation"] = _series_snapshot(bundle.generation)
+        except (SiteForecastError, RestClientError, ValueError) as exc:
+            _warn_generation(bundle, exc)
 
     if need_net:
         if bundle.demand is None:

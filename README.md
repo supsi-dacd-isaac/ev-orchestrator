@@ -167,6 +167,7 @@ cp .env.example .env.local
 |----------|---------|
 | `APP_ENV` | Runtime mode |
 | `ACTOR_MODEL_PATH` | ANN model path under `models/actor/` |
+| `REST_TIMEOUT_SECONDS` | Timeout in seconds for external demand and generation POST requests. Defaults to `120` |
 | `CELERY_*` / `REDBEAT_*` | Redis broker and scheduler |
 | `FORECAST_*` | Artifact directory, job manifest, artifact max age |
 
@@ -374,6 +375,12 @@ POST /db/pilots/{pilot_id}/data_sources/site_demand_api/test
 ```
 
 `data_sources` on a pilot read are visible to the admin and the pilot owner only.
+
+#### External forecast timing
+
+When a charging policy needs both demand and generation, the orchestrator starts the two sources in parallel for the same quarter-hour. Each source still processes its own meters in sequence. A missing or failed generation forecast produces a warning and the net calculation uses demand alone. If required demand fails, the orchestrator records a policy error and tries the default policy. Check the saved control algorithm and error flag even when an event returns HTTP 200.
+
+Set `REST_TIMEOUT_SECONDS=120` in the deployment `.env` and recreate the orchestrator container after changes. The value must be finite and positive. Fractional seconds are allowed. HTTPX applies this timeout to each connection, write, read and pool wait. The complete event may take longer, especially with multiple meters or additional telemetry. The calling system and any proxy have separate deadlines. The connectivity probe, InfluxDB and the 30-second on-demand EV forecast wait keep their own settings.
 
 ### 3. Charger and policy
 

@@ -9,6 +9,7 @@
 - Runtime mode (`APP_ENV`), DB logging (`DB_ECHO`), token expiration, PBKDF2 iterations.
 - File paths like `ACTOR_MODEL_PATH`.
 - Host/port and deployment wiring in Docker Compose.
+- `REST_TIMEOUT_SECONDS` controls outbound site demand and generation requests. It defaults to 120 seconds. Both deployment Compose files pass the root `.env` to the API at container creation. See [external forecast timing](README.md#external-forecast-timing).
 
 These should be environment-driven so each institute can set them without changing code.
 

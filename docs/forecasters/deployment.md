@@ -2,7 +2,7 @@
 
 ## Build and distribution
 
-The [publish workflow](../../.github/workflows/publish-docker.yml) runs on **release published**. It builds the CPU-capable runtime and publishes `ghcr.io/supsi-dacd-isaac/ev-orchestrator` with the exact release tag. Only stable releases also update `latest`. Pin a pre-release explicitly, for example with `EV_ORCHESTRATOR_TAG=v0.3.0-rc.1`. A branch push does not publish this image. The installation team chooses when to deploy the released version.
+The [publish workflow](../../.github/workflows/publish-docker.yml) runs on **release published**. It builds the CPU-capable runtime and publishes `ghcr.io/supsi-dacd-isaac/ev-orchestrator` with the exact release tag. Only stable releases also update `latest`. Pin a pre-release explicitly, for example with `EV_ORCHESTRATOR_TAG=v0.3.0-rc.2`. A branch push does not publish this image. The installation team chooses when to deploy the released version.
 
 For an isolated development environment use the [development Compose file](../../docker-compose.yml) and `uv sync --locked`. For a CPU image with the optional Timestral runtime build with `docker build --build-arg INSTALL_TIMESTRAL=true -t ev-orchestrator:test .`. Checkpoints are separate from the application image.
 
