@@ -1,5 +1,7 @@
 # HTTP API and worked example
 
+**Integrating a charging operator?** Follow the [live and calendar-only walkthrough](integration.md) for the call order, data fields, confirmation cadence, activation and first prediction. The input source and the automatic timer are independent.
+
 Use [authentication](../../README.md#authentication-and-roles) and an administrator account for management. Use a test pilot with exactly one job. Register chargers and import history before training. Set `EV_API` to the service root including any proxy prefix. Set `EV_TOKEN` in the process environment from a secure session and `PILOT` to the pilot UUID. Avoid putting tokens in scripts, logs or URLs.
 
 ```sh
@@ -40,6 +42,17 @@ All paths below are relative to `/forecaster/pilot/{pilot_id}/management`. Each 
 
 HTTP 403 indicates insufficient rights, 404 an unknown operation, issue or index, 409 a configuration conflict and 422 invalid input. A 202 response can still lead to a failed operation. The overview lists up to 100 recent operations plus the active fit, 100 snapshots and 96 issue times. Keep operation IDs for older results.
 
+## Live session writes
+
+Both writes below use the service root, outside the pilot prefix. They require an administrator. Match the registered charger UUID to the pilot with `GET /db/chargers`. A pilot owner can report completeness but needs an administrator integration to perform these writes.
+
+| When | Method and absolute path | Payload |
+| --- | --- | --- |
+| Vehicle plugs in | `POST /db/sessions` | [Open session](integration.md#at-plug-in) with `id_charger`, actual start and required initial fields. Save the response `id`. |
+| Vehicle unplugs | `PUT /db/sessions/{session_id}` | [Close session](integration.md#at-unplug) with actual `end_time`, total `energy_delivered_kwh` and `active:false`. |
+
+Existing control integrations already write sessions. For a forecast-only site these database writes avoid policy execution. Calendar-only sites skip both calls.
+
 ## Pilot routes
 
 The following suffixes are relative to `/forecaster/pilot/{pilot_id}`. Configuration, snapshot and feed writes require a permitted owner or administrator. Forecast reads require authentication.
@@ -47,7 +60,9 @@ The following suffixes are relative to `/forecaster/pilot/{pilot_id}`. Configura
 | Method | Suffix | Meaning |
 | --- | --- | --- |
 | POST | `/snapshots` | `{"data_through":"2025-04-01T00:00:00+02:00"}` or `{}` for now. Returns `snapshot_id`, `available_from`, cutoff and count. |
-| POST | `/forecast_feed` | `{"valid_at":"2025-04-01T12:15:00+02:00"}` confirms a complete feed. |
+| POST | `/forecast_feed` | `{"valid_at":"2025-04-01T12:15:00+02:00"}` confirms a complete feed after all session writes, including intervals without events. It stores no sessions. |
+| POST | `/forecast` | [Generate now](#generate-on-demand) with `{}` or set `forecast_at` for a separate curve. Optional `wait_seconds` from 0 to 30. |
+| GET | `/forecast/{request_id}` | Owner or admin. Read this specific request. HTTP 202 while pending. |
 | PATCH | `/forecast_job` | `{"enabled":true}` enables the schedule. For unmanaged jobs the supplied `options` object replaces previous options. |
 | GET | `/total_occupancy?tz=UTC` | Latest published curve with `timestamp`, `origin_time`, `occupancy`, optional `quantiles` and `forecast_context` |
 | GET | `/total_energy?tz=UTC` | Latest published `energy_kWh` by target, null for Timestral |
@@ -66,7 +81,7 @@ Each timestamp marks the **end** of an interval. The point labelled 14:00 on a q
 
 The first point ends one step after the origin. A 96-point curve starting at 14:00 therefore describes 24 hours from 13:45 through 13:45 the following day in the absence of a clock change. Intervals have constant elapsed duration across changes of UTC offset. Live counts at the issue time can still be inputs. A vehicle can disconnect during the next interval, so that count is not a lower bound on the interval average.
 
-For new curves, `forecast_context.interval_label` is `end`, `interval_minutes` gives the width and `occupancy_aggregation` is `time_weighted_mean`. The optional energy measure is `sum_kWh`. Rows without these fields may use older conventions.
+For new curves, `forecast_context.interval_label` is `end`, `interval_minutes` gives the width and `occupancy_aggregation` is `time_weighted_mean`. The field `energy_aggregation` is `sum_kWh` when energy is available and null for Timestral. Rows without these fields may use older conventions. To convert total kWh to mean kW, multiply by `60 / interval_minutes`.
 
 ## Generate on demand
 

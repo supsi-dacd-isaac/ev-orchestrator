@@ -2,9 +2,12 @@
 
 ## Pilot forecasting
 
+See the [integration walkthrough](integration.md) for the API calls at each stage.
+
 ```mermaid
 flowchart TD
-    S[Registered chargers and sessions] --> H[Session history]
+    S[CSV import of completed visits] --> H[Session history]
+    L[Live session creation and closure] --> H
     H -->|Completed sessions| T[Training queue]
     H -->|Freeze through cutoff| F[(Pilot snapshot)]
     F --> T
@@ -15,10 +18,15 @@ flowchart TD
     B --> E[Evaluation metrics and curves]
     V -->|Operator confirms| A[(Active version)]
     A --> I[Inference worker]
-    R[Enabled job and scheduler] --> I
+    R[Optional timer] --> I
+    O[POST forecast] --> I
+    W[POST forecast_feed] -->|Completeness timestamp| I
     H -->|Live input only| I
-    F -->|Calendar only or stale fallback| I
-    I -->|Valid forecast| P[(Published pilot series)]
+    F -->|Calendar only or fallback| I
+    I -->|Timer or current request| P[(Published pilot series)]
+    I -->|Requested first timestamp| D[(Separate curve)]
+    D --> Q[GET forecast by request ID]
+    P -->|On-demand issues| Q
     P --> G[GET total_occupancy and total_energy]
     E --> X[Cockpit Explorer]
     P --> X
@@ -26,7 +34,7 @@ flowchart TD
 
 The scheduler synchronizes enabled jobs with RedBeat. It sends inference to the `celery` queue. The dedicated `forecast_training` queue handles candidate preparation and evaluation. Both workers share model storage. A management operation stores its settings, timestamps, result and optional compressed evaluation series in PostgreSQL. Each local fit uses a separate version directory. A prepared Timestral version references a local checkpoint.
 
-Training, backtests and publication are independent. A replay never writes to the published series. Switching an active version leaves the enabled flag and issue frequency unchanged. The worker rechecks the active version and enabled flag before publishing a database job. Consumers can still see a previous issue until a new one succeeds. Check the origin and context before using the values.
+Training, backtests and publication are independent. A replay never writes to the published series. Switching a version preserves the timer unless the activation request includes a schedule. A scheduled worker rechecks the active version and enabled flag before publication. A manual request checks the version independently of the timer. Consumers can still see a previous issue until a new one succeeds. Check the origin and context before using the values.
 
 ## Three distinct forecast families
 

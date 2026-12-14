@@ -1,5 +1,7 @@
 # Pilot presence forecasts
 
+**Start with [live connections or calendar only](forecasters/integration.md)** to find the required messages, timing, privileges and complete API examples for each data source.
+
 For versioned training, evaluation, activation and rollback, use the [forecasting handbook](forecasters/README.md). The direct job examples below apply to unmanaged jobs.
 
 Use [on-demand generation](forecasters/api.md#generate-on-demand) for a single forecast or enable scheduled generation as well. Forecast generation and reads do not dispatch charging actions. A 15-minute job with 96 steps covers one day. Each timestamp ends the preceding interval. Occupancy is time-weighted mean connected vehicles. Energy is the total kWh delivered in that interval when available. See [interval semantics and the upgrade note](forecasters/README.md#interpreting-a-forecast-point).

@@ -2,6 +2,8 @@
 
 Use `reg_prob` for the [point regression](reg.md) and empirical occupancy quantiles around it. It uses the same two LightGBM point models, feature construction and forecast grid as `reg`. It supports live and calendar-only modes, and calibrates on historical predictions built with the chosen mode and settings.
 
+The [operator's API calls](integration.md) are identical to those for `reg`. The service estimates quantiles from past prediction errors and requires no extra messages from the chargers.
+
 ## Calibrate on chronological predictions
 
 1. Reserve a trailing part of the usable origins for calibration. The top-level `cal_fraction` defaults to 0.2. The split also keeps at least `horizon + 1` origins before calibration begins.

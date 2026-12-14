@@ -2,6 +2,8 @@
 
 FastAPI service that registers pilots and chargers, accepts live charging events, and returns a control action (charge or not, and an optional power setpoint) from a rule-based or ANN policy. It also keeps per-charger energy and duration forecasts, and optional pilot-level occupancy and energy forecasts.
 
+**Only need a site forecast?** Start with [live connections or calendar only](docs/forecasters/integration.md). It lists the data, API calls and timing for each integration, from the first CSV to a 24-hour forecast. No charging policy is required for this workflow.
+
 Licensed under the [MIT License](LICENSE). Copyright 2026 SUPSI.
 
 Examples below use placeholders (`YOUR_*`). Do not commit real `.env` files, API tokens, JWTs, or password hashes. Local E2E dumps under `tests/_e2e_*.json` can contain live tokens and are gitignored.
@@ -102,7 +104,7 @@ Clients (charger backend / operator tools)
 | EV forecast | `app/services/ev_forecast/` | Per-charger stats and duration CDF |
 | Load / signals | `app/services/load_forecast/`, `orchestrator/signals/` | REST demand/generation, Influx wind/grid |
 | Secrets | `app/services/common/secrets.py`, `pilot_secrets.py` | Fernet encrypt/decrypt for pilot tokens |
-| Celery | `app/celery_apps/` | Scheduled pilot forecasts |
+| Celery | `app/celery_apps/` | Scheduled and on-demand pilot forecasts, training and evaluation |
 
 | Table | Purpose |
 |-------|---------|
@@ -242,7 +244,7 @@ Influx queries usually set `"scale": 0.001` to convert watts to kilowatts. The s
 
 ## Operate a site
 
-Order of work: sign up, promote to `user-adv`, create the pilot, store secrets only if the policy needs them, create chargers, assign a policy, optionally enable the forecast job, then send events.
+For charging control, sign up, promote to `user-adv`, create the pilot, store secrets only if the policy needs them, create chargers, assign a policy and send events. For forecasting alone, create the pilot and follow the [session and forecast guide](docs/forecasters/integration.md#set-up-the-pilot). The guided CSV import can register chargers.
 
 ### 1. User who can create a pilot
 
@@ -400,16 +402,11 @@ Authorization: Bearer OPERATOR_TOKEN
 
 ### 4. Optional pilot forecast
 
-```http
-PATCH /forecaster/pilot/{pilot_id}/forecast_job
-{ "enabled": true, "kind": "sim" }
-```
+1. **Choose the data source.** With [`calendar_only`](docs/forecasters/integration.md#calendar-only), import completed visits and freeze a snapshot. No messages are needed between files. With [`live`](docs/forecasters/integration.md#live-connections), record each actual plug-in and unplug. If freshness checks are enabled, also report how far the feed is complete.
+2. **Train and activate** a version with the [cockpit or API](docs/forecasters/integration.md#train-and-activate). Select `sim`, `reg`, `reg_prob` or live-only CPU `timestral`. Choose automatic scheduling independently. The [training example](docs/forecasters/examples/candidate.py) stops after evaluation.
+3. **Generate or read.** `POST /forecaster/pilot/{pilot_id}/forecast` with `{}` publishes a fresh curve even when the timer is off. Supply `forecast_at` for a separate curve starting at a chosen timestamp. The [latest-series GETs](docs/forecasters/api.md#pilot-routes) only read previously published results.
 
-Read the [EV forecasting handbook](docs/forecasters/README.md) to choose a model, import historical sessions, configure live or calendar-only inputs, train a version, evaluate it and roll back. The [working example](docs/forecasters/examples/candidate.py) uses the [management API](docs/forecasters/api.md) and leaves the active schedule unchanged.
-
-Managed jobs use `sim`, `reg`, `reg_prob` or CPU `timestral`. With a 15-minute grid and 96 steps the targets run from +15 minutes to +24 hours. Unmanaged simulator jobs without an explicit input mode retain their original labels starting at the origin. Historical profile width, output step, scheduling interval and retraining cadence are independent.
-
-Set the job timezone to the site's local IANA zone. Published occupancy and its quantiles stay between zero and the registered simultaneous plug capacity or the configured override. Energy estimates are nonnegative where available. Read `GET /forecaster/pilot/{pilot_id}/total_occupancy` and `GET /forecaster/pilot/{pilot_id}/total_energy`. Reads do not trigger charging actions.
+For a 15-minute grid, [14:00 represents 13:45–14:00](docs/forecasters/integration.md#what-the-1400-point-means). Occupancy is the mean number connected, energy is total kWh when available. The [handbook](docs/forecasters/README.md) covers model settings, probability bounds, validation and upgrades.
 
 ## Charging session
 
@@ -490,9 +487,15 @@ Unless noted, routes require `Authorization: Bearer …`.
 | `GET` | `/admin/policies/observation-features` | Admin. Feature catalogue |
 | `GET` | `/forecaster/charger/{id}/latest` | Effective hourly EV forecast |
 | `GET` | `/forecaster/charger/{id}/history` | Historical stats |
+| `POST`, `PUT` | `/db/sessions`, `/db/sessions/{session_id}` | Admin. [Open and close live sessions](docs/forecasters/integration.md#at-plug-in) without charging decisions |
+| `POST` | `/forecaster/pilot/{id}/forecast_feed` | Report completeness through `valid_at` |
+| `POST` | `/forecaster/pilot/{id}/snapshots` | Freeze completed history |
+| `GET`, `POST` | [`/forecaster/pilot/{id}/management` and subroutes](docs/forecasters/api.md#management-routes) | Admin. History, training, validation and activation |
+| `POST` | `/forecaster/pilot/{id}/forecast` | Generate now. Wait up to 30 seconds |
+| `GET` | `/forecaster/pilot/{id}/forecast/{request_id}` | Retrieve this request after HTTP 202 |
 | `GET` | `/forecaster/pilot/{id}/total_energy` | Latest Celery energy series |
 | `GET` | `/forecaster/pilot/{id}/total_occupancy` | Latest occupancy series |
-| `PATCH` | `/forecaster/pilot/{id}/forecast_job` | Enable or change job kind |
+| `PATCH` | `/forecaster/pilot/{id}/forecast_job` | Toggle scheduling. Model changes on a managed job require a new version |
 
 | Resource | Create | Read | Update | Delete | Auth note |
 |----------|--------|------|--------|--------|-----------|
@@ -507,7 +510,7 @@ Unless noted, routes require `Authorization: Bearer …`.
 
 - Each pilot has `timezone_name` (default `Europe/Zurich`).
 - Naive event timestamps are pilot-local, stored as UTC, and shown again in the pilot timezone.
-- Forecast hour buckets use the local hour of connection.
+- Per-charger statistics use the local hour of connection. Pilot forecasts have separate settings for [history resolution, output step, schedule and retraining](docs/forecasters/README.md#four-different-time-settings).
 - Suggested power is clamped to `nominal_power`. A fully charged vehicle is not told to charge.
 
 ## Tests

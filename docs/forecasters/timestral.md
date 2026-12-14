@@ -13,7 +13,7 @@ Use `timestral` for an occupancy-only probabilistic forecast from regularly samp
 
 The output starts at the floored `origin_time + 15 minutes` and ends at `origin_time + 24 hours`. The grid is continuous in elapsed time across local clock changes. The adapter publishes 21 occupancy quantiles, from `0.01`, through `0.05` to `0.95` in increments of `0.05`, and `0.99`. The point forecast is the fractional median of the previous quarter-hour’s average occupancy at each output timestamp. The point and quantiles are bounded between zero and pilot capacity. Quantiles remain fractional and retain the checkpoint's uncertainty estimates after clipping. Check observed coverage on local data when using percentile bands. `total_energy` returns null.
 
-The primary Timestral job supports live mode, a 15-minute frequency and 96 steps. A frozen export can run through an explicit `sim`, `reg` or `reg_prob` fallback if the live feed watermark is stale. This requires `max_live_age_minutes`, `on_stale: "calendar_only"`, `fallback_kind` and `snapshot_id`. That fallback is selected by watermark status. A missing checkpoint or insufficient lookback does not trigger it.
+The primary Timestral job supports live mode, a 15-minute frequency and 96 steps. The operator sends [connection events and completeness confirmations](integration.md#live-connections). The service reconstructs the regular series. A frozen export can run through an explicit `sim`, `reg` or `reg_prob` fallback if the watermark is missing or stale, or a requested first point needs a future live state. This requires `max_live_age_minutes`, `on_stale: "calendar_only"`, `fallback_kind` and `snapshot_id`. A missing checkpoint or insufficient lookback does not trigger it.
 
 ## Runtime and configuration example
 

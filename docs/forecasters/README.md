@@ -2,6 +2,16 @@
 
 An operator can ask how many vehicles will be connected at a site every 15 minutes for the next day, without requesting charging actions. Each pilot has its own job. Use [on-demand generation](api.md#generate-on-demand), optionally combined with a schedule. A read returns the latest **published** series and never runs a model.
 
+## Which calls does the charging operator make?
+
+| Available data | Select under **Model → Data source** | Required after setup |
+| --- | --- | --- |
+| Historical CSV only | [Calendar only](integration.md#calendar-only) | No calls between exports. The service uses a frozen snapshot. |
+| Plug-in and unplug events | [Live connections](integration.md#live-connections) | Record one session per visit. With freshness checks, send one [completeness confirmation](integration.md#confirm-feed-completeness) per pilot at the agreed cadence. |
+| Live events plus a backup file | [Live with fallback](integration.md#when-live-data-are-missing) | Same live messages. Supply a snapshot for the backup model. |
+
+Use the [integration guide with curl examples](integration.md) for the full sequence. Either source supports on-demand and scheduled forecasts. The timer generates predictions independently of how often the operator sends data.
+
 ## Interpreting a forecast point
 
 Each timestamp marks the **end** of an interval. The point labelled 14:00 on a quarter-hour grid covers 13:45 up to 14:00. Occupancy is the sum of connected vehicle-minutes divided by 15. A vehicle present for the full interval and another present for six minutes give 1.4 vehicles. Energy is the kWh delivered in that same interval. A 2 kWh delivery is reported as 2 kWh. No power column is emitted. Timestral provides only occupancy. Other output frequencies use their own step duration.
@@ -27,7 +37,7 @@ For a new site, compare `reg` against `sim` on the same held-out days. Choose `r
 2. [Prepare the session history](historical-data.md). Choose continuous event updates or a periodic file. Confirm that the pilot has one job. For a new site, **Forecast job → Guided setup** can register chargers from the file after review.
 3. [Configure local holidays and exceptions](calendar.md). School calendars need an explicit coverage period.
 4. [Train and manage versions](training.md). Run the [Python example](examples/candidate.py) against a test pilot. It stops after evaluation.
-5. [Validate on unseen days](validation.md), compare versions, then deliberately activate the preferred candidate. Enabling the schedule is a separate step.
+5. [Validate on unseen days](validation.md), compare versions and activate the preferred candidate. At the last step, keep automatic generation off or choose an issue interval. Activation alone does not publish a curve.
 6. [Integrate using the HTTP API](api.md) or follow the [operator deployment notes](deployment.md).
 
 ## Four different time settings
@@ -39,6 +49,6 @@ For a new site, compare `reg` against `sim` on the same held-out days. Choose `r
 | `options.statistics_resolution_minutes` | 60 | Pool historical observations in local hours, retaining 96 quarter-hour forecasts |
 | `options.retrain_days` | 30 | Offer a fresh live candidate every 30 days for an enabled, versioned, locally fitted job |
 
-If a job runs at 08:02 UTC with a 15-minute grid, its origin is 08:00 UTC. A managed version publishes 08:15 through 08:00 the following day. A daylight-saving transition can change the local wall-clock end time. New recipes derive simulator step count and duration from `horizon` and `freq`. Legacy simulator jobs without an explicit input mode preserve their original labels starting at the origin.
+For a current request at 08:02 UTC on a 15-minute grid, the origin is 08:00 UTC. With 96 steps the first timestamp is 08:15 UTC and the last is 08:00 UTC the following day. A daylight-saving transition can change the local wall-clock end time. New recipes derive simulator step count and duration from `horizon` and `freq`. Direct simulator jobs use `sim_steps` and `sim_dt_hours`. All new curves label the interval end.
 
 See also the [compact integration guide](../pilot-presence-forecasts.md) for direct configuration of unversioned jobs.

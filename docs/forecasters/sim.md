@@ -1,6 +1,6 @@
 # Simulation forecaster (`sim`)
 
-Use `sim` for a pilot-level trajectory built from individual arrivals, connection durations and energy. It supports both live station state and scheduled forecasts from a frozen session export. Each run publishes one simulated trajectory.
+Use `sim` for a pilot-level trajectory built from individual arrivals, connection durations and energy. Choose [live station state](integration.md#live-connections) or [a frozen session export](integration.md#calendar-only). Either input mode works on demand and on a timer. Each run generates one simulated trajectory.
 
 ## Inputs and learned profiles
 

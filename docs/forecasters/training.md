@@ -2,6 +2,8 @@
 
 A managed model belongs to one pilot and its job. New pilots have a disabled forecast job. Create any missing job through the administrative API before training. The cockpit and API use the same service.
 
+First choose [live connections or calendar only](integration.md). A CSV can seed either mode. Select `live` only if session updates will continue. Select `calendar_only` and a snapshot for an operator that only delivers files. The training payload controls the data source. The [activation payload](#switch-schedule-and-roll-back) controls the timer.
+
 ## Example experiment
 
 Use the [API setup](api.md) or [Python example](examples/candidate.py). This request trains a point regression using all completed sessions through the cutoff.

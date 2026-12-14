@@ -2,6 +2,8 @@
 
 Use `reg` for pilot-level point forecasts of connected vehicles and interval energy. The worker fits two LightGBM regressors, one per quantity. Each regressor is shared across all lead times and takes the lead as a feature.
 
+Follow the [operator integration guide](integration.md) to send connection and disconnection times in live mode or freeze an export to run without a live feed.
+
 ## Targets and input features
 
 The training data are completed charging sessions with a connection start, connection end and final delivered energy. At timestamp t with step Δ, the occupancy label is the sum of the connection durations overlapping [t − Δ, t), divided by Δ. The energy label sums the shares of each session’s kWh overlapping the same interval, assuming uniform delivery over that connection. Interval kWh from session totals are an approximation when meter readings are unavailable.
