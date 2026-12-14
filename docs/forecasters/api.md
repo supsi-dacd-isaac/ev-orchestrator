@@ -34,7 +34,7 @@ All paths below are relative to `/forecaster/pilot/{pilot_id}/management`. Each 
 | POST | `/history` | `{"csv":"…"}` previews. Repeat with `"confirmation":"<digest>"` to import. Include `"discovery": {}` to propose registrations. Inspect the counts and plan before committing. |
 | POST | `/holidays` | `{"country":"CH","subdivision":"TI","year":2025}` returns a date-to-name map |
 | POST | `/train` | [Training body](training.md). HTTP 202 with a training operation. Its ID becomes the version ID. |
-| POST | `/backtest` | [Evaluation body](validation.md). HTTP 202 with a separate backtest ID. |
+| POST | `/backtest` | [Evaluation body](validation.md#choosing-the-first-issue). HTTP 202 with a separate backtest ID. Earlier starts are accepted. Check `config.warning` and `config.issues_before_cutoff` before interpreting scores. |
 | GET | `/operations/{id}` | Status, configuration and summary. Poll queued or running work. Inspect the error for failed work. |
 | GET | `/operations/{id}/series/{index}` | A ready evaluation issue by zero-based index. Each point includes timestamp, actual, forecast, low, high and quantiles. |
 | POST | `/published` | `{"run_at":"<exact time from issues>"}` returns an operational curve and reconstructed actuals. Future actuals are null. |

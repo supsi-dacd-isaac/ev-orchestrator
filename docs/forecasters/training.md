@@ -36,7 +36,7 @@ For a calendar-only candidate, replace the options with `{"input_mode":"calendar
 
 | Field | Values and effect |
 | --- | --- |
-| `start`, `end` | Optional aware timestamps outside `job`. Include sessions that start on or after start and finish by end. Defaults are all history through submission time or snapshot cutoff. Set end explicitly before a backtest. |
+| `start`, `end` | Optional aware timestamps outside `job`. Include sessions that start on or after start and finish by end. Defaults are all history through submission time or snapshot cutoff. Set end at or before the first issue to reserve unseen data. [Earlier backtests](validation.md#choosing-the-first-issue) run with a warning. |
 | `job.kind` | `sim`, `reg`, `reg_prob` or `timestral` |
 | `job.freq`, `job.horizon` | `15min`, `30min`, `1h`, `2h` and 1–192 steps. The defaults are 15 minutes and 96. Timestral requires these defaults. |
 | `job.timezone` | IANA time zone, defaults to UTC. Set it explicitly for local behavior. |

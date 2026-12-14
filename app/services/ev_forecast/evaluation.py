@@ -56,7 +56,11 @@ def evaluate(db, job, config, progress):
         raise ValueError("No observed site history at the first issue")
     model = None
     if job.kind != "timestral":
-        model, _ = pipeline._ensure_model(db, job, as_of=start.to_pydatetime())
+        # For diagnostic backtests the fixed fit may be newer than the first
+        # issue. Only the artifact lookup uses its training cutoff. Historical
+        # features below still use the original issue times.
+        fit_time = max(start, pd.Timestamp(config.get("training_cutoff", start)))
+        model, _ = pipeline._ensure_model(db, job, as_of=fit_time.to_pydatetime())
         if model is None:
             raise ValueError("The fitted version is unavailable at this issue")
     calendar = SiteCalendar(job.options.get("calendar"), job.timezone)

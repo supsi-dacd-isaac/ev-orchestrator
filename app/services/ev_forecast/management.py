@@ -164,14 +164,9 @@ def validation_config(row, version, payload):
         or version.config["job_id"] != row.job_id
     ):
         raise ValueError("Choose a ready version for this job")
-    if (
-        not datetime.fromisoformat(version.config["end"])
-        <= payload.start
-        < payload.end
-        <= now()
-    ):
+    if not payload.start < payload.end <= now():
         raise ValueError(
-            "Use a completed holdout period starting at or after the training cutoff"
+            "Use a completed interval with the first issue before the end."
         )
     job = version_job(version)
     step = pd.Timedelta(job.freq)
@@ -184,9 +179,31 @@ def validation_config(row, version, payload):
         raise ValueError(
             "Use 1–384 complete horizons with up to 40,000 points in total"
         )
-    return dict(
-        job_id=row.job_id, job=version.config["job"], **payload.model_dump(mode="json")
-    )
+    # Keep the cutoff with the evaluation, even if its training version is
+    # deleted later. Only count origins that produce a complete forecast.
+    cutoff = pd.Timestamp(version.config["end"]).tz_convert("UTC")
+    before = sum(at + i * stride < cutoff for i in range(count))
+    warning = None
+    if before:
+        if job.kind == "timestral":
+            warning = (
+                f"Forecasts before the preparation cutoff · {before} of {count}. "
+                "Timestral uses only the history available at each issue."
+            )
+        else:
+            warning = (
+                f"Forecasts before the training cutoff · {before} of {count}. "
+                "The model may have seen these observations or later data. "
+                "Accuracy may look better than on unseen data."
+            )
+    return {
+        "job_id": row.job_id,
+        "job": version.config["job"],
+        "training_cutoff": cutoff.isoformat(),
+        "issues_before_cutoff": before,
+        "warning": warning,
+        **payload.model_dump(mode="json"),
+    }
 
 
 def enqueue(db, pilot, kind, config):

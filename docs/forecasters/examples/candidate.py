@@ -13,7 +13,12 @@ import httpx
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pilot", required=True, type=UUID)
-    parser.add_argument("--cutoff", required=True, help="First issue with UTC offset")
+    parser.add_argument(
+        "--cutoff", required=True, help="Training cutoff with UTC offset"
+    )
+    parser.add_argument(
+        "--first-issue", help="First issue with UTC offset, defaults to the cutoff"
+    )
     parser.add_argument("--end", required=True, help="Last observation with UTC offset")
     parser.add_argument("--zone", default="Europe/Brussels")
     parser.add_argument(
@@ -103,12 +108,14 @@ def main():
                 "backtest",
                 {
                     "version_id": fit["id"],
-                    "start": args.cutoff,
+                    "start": args.first_issue or args.cutoff,
                     "end": args.end,
                     "stride_minutes": args.stride,
                 },
             )
         )
+        if warning := evaluation["config"].get("warning"):
+            print("Warning:", warning)
         print("Metrics", evaluation["summary"]["metrics"]["all"])
         points = request("operations/" + evaluation["id"] + "/series/0")
         print("First target", points[0])

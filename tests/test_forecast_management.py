@@ -154,14 +154,38 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
         "start": cutoff.isoformat(),
         "end": (cutoff + timedelta(days=3)).isoformat(),
     }
-    assert (
-        client.post(
-            root + "/backtest", json={**test, "start": start.isoformat()}
-        ).status_code
-        == 422
-    )
+    for invalid in (
+        {"start": test["end"]},
+        {"end": (mg.now() + timedelta(days=1)).isoformat()},
+        {"start": (cutoff - timedelta(minutes=1)).isoformat()},
+        {"end": (cutoff + timedelta(hours=12)).isoformat()},
+        {"stride_minutes": 16},
+    ):
+        assert (
+            client.post(root + "/backtest", json={**test, **invalid}).status_code == 422
+        )
+    # The first origin is before the cutoff, the second exactly at it.
+    earlier = cutoff - timedelta(days=1)
+    mixed = {
+        **test,
+        "start": earlier.astimezone(timezone(timedelta(hours=1))).isoformat(),
+        "end": (cutoff + timedelta(days=1)).isoformat(),
+    }
+    pending_overlap = post("/backtest", mixed)
+    assert pending_overlap["config"]["issues_before_cutoff"] == 1
+    assert "training cutoff" in pending_overlap["config"]["warning"]
+    overlap = finish(pending_overlap)
+    assert overlap["config"] == pending_overlap["config"]
+    assert overlap["summary"]["origins"] == [earlier.isoformat(), cutoff.isoformat()]
+    assert overlap["summary"]["metrics"]["all"]["n"] == 192
+    with factory() as db:
+        pinned = mg.version_job(db.get(ForecastOperation, UUID(v["id"])))
+        # Operational inference must still reject a fit from the future.
+        assert pipeline._ensure_model(db, pinned, as_of=earlier)[0] is None
     versions = root + "/versions/"
     pending_test = post("/backtest", test)
+    assert pending_test["config"]["issues_before_cutoff"] == 0
+    assert pending_test["config"]["warning"] is None
     assert client.delete(versions + v["id"]).status_code == 409
     bt = finish(pending_test)
     assert client.delete(versions + bt["id"]).status_code == 404
@@ -204,6 +228,14 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
     curve = finish(post("/backtest", {**test, "version_id": reg["id"]}))
     curve_id = curve["id"]
     assert curve["summary"]["metrics"]["all"]["pinball"] >= 0
+    diagnostic = finish(
+        post("/backtest", {**mixed, "version_id": reg["id"], "end": cutoff.isoformat()})
+    )
+    assert diagnostic["config"]["warning"]
+    assert diagnostic["config"]["issues_before_cutoff"] == 1
+    assert diagnostic["summary"]["metrics"]["all"]["n"] == 96
+    assert diagnostic["summary"]["metrics"]["all"]["pinball"] >= 0
+    assert diagnostic["summary"]["origins"] == [earlier.isoformat()]
     assert switch(reg["id"], v["id"])["enabled"]
     with factory() as db:
         assert db.query(EvPilotForecastTimeseries).count() == 0
@@ -458,6 +490,8 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
     ):
         assert before[key] == after[key]
     assert client.get(root + "/operations/" + reg["id"]).status_code == 404
+    saved = client.get(root + "/operations/" + diagnostic["id"]).json()
+    assert saved["config"]["warning"] == diagnostic["config"]["warning"]
     assert client.get(path).json() == actual
     assert len(post("/published", {"run_at": stamp})) == 96
     assert len(client.get(root + "/operations/" + curve_id + "/series/0").json()) == 96

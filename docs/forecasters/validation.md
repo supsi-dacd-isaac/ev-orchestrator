@@ -1,4 +1,4 @@
-# Evaluate on unseen days
+# Backtest a saved version
 
 A backtest replays complete forecasts from a **fixed** fitted version. Use representative weekdays, weekends and special dates with trustworthy observations. For each origin the service reconstructs inputs available from session times through that issue. Frozen mode uses only its fitted history. An open connection contributes to live occupancy while its eventual departure and total energy are unknown.
 
@@ -11,7 +11,17 @@ A backtest replays complete forecasts from a **fixed** fitted version. Use repre
 }
 ```
 
-Substitute a ready training ID and send to `POST management/backtest`. Start at or after the training cutoff. End by the current time. The first issue and spacing must align with the UTC output grid. Only complete horizons are included, up to 384 issues and 40,000 forecast points. The stride accepts 15–10,080 minutes. Here there are seven midnight issues with 96 targets each. A fixed 1,440-minute stride can shift the local hour across daylight-saving transitions.
+Substitute a ready training ID and send to `POST management/backtest`. End by the current time. The first issue and spacing must align with the UTC output grid. Only complete horizons are included, up to 384 issues and 40,000 forecast points. The stride accepts 15–10,080 minutes. Here there are seven midnight issues with 96 targets each. A fixed 1,440-minute stride can shift the local hour across daylight-saving transitions.
+
+## Choosing the first issue
+
+For an independent evaluation, start at or after the training cutoff. To inspect how well a saved model fits its own history, you can start earlier. The cockpit shows a warning and keeps **Run backtest** available. No additional confirmation or API parameter is required.
+
+For example, if training ended on April 3 at midnight in the same time zone, the April 1 and 2 issues above precede the cutoff. All seven forecasts are scored together. The API returns HTTP 202 and saves `config.training_cutoff` in UTC, `config.issues_before_cutoff` (2 here) and `config.warning` with the operation. At or after the cutoff the count is zero and the warning is null. These fields remain available when you reopen the result or delete the fitted version.
+
+Earlier issues can benefit from observations used during fitting, including data recorded after the simulated issue time. Accuracy can therefore look too good. Use a separate run starting at the cutoff to measure performance on unseen data. The service keeps the saved fit and reconstructs live inputs at each historical issue. Timestral uses its pretrained weights and needs enough preceding history for its context. Its warning refers to the preparation date. Operational forecasts retain their original time restrictions.
+
+## Reading the results
 
 Poll `GET management/operations/{id}`. Read `summary.metrics.all`, `summary.by_step` and `summary.origins`. For curves request `GET management/operations/{id}/series/0` and increment the zero-based index. Compare candidates on identical grids, intervals and strides.
 
