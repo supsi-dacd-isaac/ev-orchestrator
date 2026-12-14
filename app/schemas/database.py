@@ -376,7 +376,8 @@ class EvPilotForecastTimeseriesRead(BaseModel):
     origin_time: datetime
     forecast_time: datetime
     presence: float
-    energy_kwh: float
+    energy_kwh: Optional[float]
+    forecast_context: Optional[dict] = None
     artifact_name: str
     quantiles_json: Optional[dict[str, Any]] = None
     model_config = ConfigDict(from_attributes=True)
@@ -396,6 +397,7 @@ class ForecastJobCreate(BaseModel):
     sim_dt_hours: float = 1.0
     sim_power_kw: float = 11.0
     cal_fraction: float = 0.2
+    options: Optional[dict] = None
     lags: Optional[list[int]] = None
 
 
@@ -412,6 +414,7 @@ class ForecastJobUpdate(BaseModel):
     sim_dt_hours: Optional[float] = None
     sim_power_kw: Optional[float] = None
     cal_fraction: Optional[float] = None
+    options: Optional[dict] = None
     lags: Optional[list[int]] = None
 
 
@@ -430,6 +433,7 @@ class ForecastJobRead(BaseModel):
     sim_dt_hours: float
     sim_power_kw: float
     cal_fraction: float
+    options: Optional[dict] = None
     lags: Optional[list[int]]
     updated_at: datetime
     model_config = ConfigDict(from_attributes=True)

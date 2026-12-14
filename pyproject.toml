@@ -8,6 +8,7 @@ dependencies = [
     "celery-redbeat==2.2.0",
     "cryptography==46.0.5",
     "fastapi==0.125.0",
+    "holidays==0.110",
     "httpx==0.28.1",
     # Include the Redis transport constraints from Kombu as well as Celery.
     "kombu[redis]>=5.3.4,<6",
@@ -30,6 +31,11 @@ dependencies = [
     "uvicorn[standard]==0.42.0",
 ]
 
+[project.optional-dependencies]
+timestral = [
+    "timestral",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8,<10",
@@ -42,6 +48,7 @@ package = false
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+timestral = { url = "https://github.com/mistralai/timestral/archive/a534bdbd244d64f3d9d743f46c7bf6fc330ed4ff.zip" }
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

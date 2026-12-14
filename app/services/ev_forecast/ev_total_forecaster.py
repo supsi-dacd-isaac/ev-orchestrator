@@ -1,15 +1,16 @@
 import logging
-import warnings
+from copy import copy
 
 import numpy as np
 import pandas as pd
 from typing import Dict, Any, Optional, List
 import uuid
 from datetime import datetime
-from tqdm import tqdm
 import lightgbm as lgb
+from .input_modes import statistics_minutes
 
 from app.services.ev_forecast.ev_utilities import (
+    RECENCY_HALF_LIFE,
     station_capacities_by_sweepline,
     build_station_connection_dists,
     generate_ev_timeseries,
@@ -21,10 +22,10 @@ logger = logging.getLogger(__name__)
 
 class ForecasterSim:
     """
-    EV charging presence & energy simulator driven by per-hour empirical distributions.
+    EV charging presence & energy simulator driven by local daily arrival profiles.
 
     - State: self.state[station][ev_id] = {"remaining_time": float, "remaining_energy": float}
-    - Arrivals are sampled per-station per-hour; excess arrivals are rejected if capacity is full.
+    - Sample station profiles by weekday and reject arrivals that exceed capacity.
     - Duration and energy are sampled as correlated pairs from individual session records.
     - simulate(): constant power charging; disconnect only when BOTH energy <= 0 and time <= 0.
     - update(): reconcile to observed counts by smart removals or sampled additions.
@@ -34,100 +35,190 @@ class ForecasterSim:
         self,
         df: pd.DataFrame,
         rng: Optional[np.random.Generator] = None,
+        timezone: str = "Europe/Zurich",
+        calendar=None,
+        statistics_resolution_minutes: int = 15,
     ) -> None:
-        self.station_capacities = station_capacities_by_sweepline(df, freq='5min')
-        self.connection_dists = build_station_connection_dists(df)
-        self.session_dists = self._build_session_dists(df)
+        self.timezone = timezone
+        self.statistics_resolution_minutes = statistics_minutes(statistics_resolution_minutes)
+        self.station_capacities = {str(k): v for k, v in station_capacities_by_sweepline(df).items()}
+        self.connection_dists = build_station_connection_dists(
+            df, tz=timezone, statistics_resolution_minutes=self.statistics_resolution_minutes,
+        )
+        self.session_dists = self._build_session_dists(df, tz=timezone)
+        self.calendar = calendar
+        self.calendar_profiles = self._build_calendar_profiles(df, calendar) if calendar is not None else {}
 
         self.rng = rng if rng is not None else np.random.default_rng()
         self.reset()
 
-    @staticmethod
-    def _build_session_dists(
-        df: pd.DataFrame,
-        tz: str = "Europe/Zurich",
-    ) -> Dict[str, Dict[int, np.ndarray]]:
-        """Build per-station, per-hour arrays of (duration_h, energy_kWh) pairs
-        from individual session records, preserving the natural correlation."""
-        _df = df.copy()
-        _df['start_time'] = pd.to_datetime(_df['start_time'], utc=True, errors='coerce')
-        _df = _df.dropna(subset=['start_time', 'duration_connection', 'energy (kWh)'])
-        _df = _df[(_df['duration_connection'] > 0) & (_df['energy (kWh)'] > 0)]
-        _df['hour'] = _df['start_time'].dt.tz_convert(tz).dt.hour
+    def _build_session_dists(self, df: pd.DataFrame, tz: str) -> dict:
+        """Pool actual (duration, kWh) pairs without destroying their correlation."""
+        starts = pd.to_datetime(df.start_time, utc=True, errors="coerce").dt.tz_convert(tz)
+        pools = {}
+        for station, start, duration, energy in zip(
+            df.station_id, starts, df.duration_connection, df["energy (kWh)"],
+        ):
+            if pd.isna(start) or pd.isna(duration) or pd.isna(energy):
+                continue
+            if not (np.isfinite(duration) and np.isfinite(energy) and duration > 0 and energy > 0):
+                continue
+            for key in self._pool_keys(str(station), start):
+                pools.setdefault(key, []).append((duration, energy))
+        return {key: np.asarray(values, dtype=float) for key, values in pools.items()}
 
-        out: Dict[str, Dict[int, np.ndarray]] = {}
-        for sid, grp in _df.groupby('station_id'):
-            sid = str(sid)
-            out[sid] = {}
-            for hour, hgrp in grp.groupby('hour'):
-                pairs = hgrp[['duration_connection', 'energy (kWh)']].to_numpy()
-                out[sid][int(hour)] = pairs
-        return out
+    def _pool_keys(self, station: str, when: pd.Timestamp):
+        kind = "weekend" if when.dayofweek >= 5 else "weekday"
+        slot = (when.hour * 60 + when.minute) // self.statistics_resolution_minutes
+        yield station, when.dayofweek, slot
+        yield station, kind, slot
+        if self.statistics_resolution_minutes < 60:
+            yield station, kind, "hour", when.hour
+        yield from ((station, kind), (station,), (None, kind), (None,))
 
-    def _sample_session_pair(
-        self, station: str, hour: int, size: int = 1,
-    ) -> np.ndarray:
-        """Sample (duration_h, energy_kWh) pairs for a station/hour.
-        Falls back to all-hours for that station, then to global pool."""
-        pairs = self._get_session_pool(station, hour)
-        idx = self.rng.integers(0, len(pairs), size=size)
-        return pairs[idx]
+    def _sample_session_pair(self, station: str, when: pd.Timestamp) -> np.ndarray:
+        for key in self._pool_keys(station, when):
+            pool = self.session_dists.get(key)
+            if pool is not None and (len(pool) >= 4 or len(key) <= 2):
+                return pool[self.rng.integers(len(pool))]
+        raise ValueError(f"No usable duration/energy pairs for station={station}")
 
-    def _get_session_pool(self, station: str, hour: int) -> np.ndarray:
-        """Retrieve the best available pool of (T, E) pairs, with fallbacks."""
-        if station in self.session_dists:
-            if hour in self.session_dists[station]:
-                return self.session_dists[station][hour]
-            all_pairs = [v for v in self.session_dists[station].values() if len(v) > 0]
-            if all_pairs:
-                return np.concatenate(all_pairs)
+    def _build_calendar_profiles(self, df: pd.DataFrame, calendar) -> dict:
+        """Fit dated profiles, including silent days in the observed interval."""
+        starts = pd.to_datetime(df['start_time'], utc=True, errors='coerce').dt.tz_convert(self.timezone)
+        ends = pd.to_datetime(df['end_time_connection'], utc=True, errors='coerce').dt.tz_convert(self.timezone)
+        if not starts.notna().any():
+            return {}
+        local_starts = starts.dt.tz_localize(None)
+        width = self.statistics_resolution_minutes
+        final_instant = ends.max() - pd.Timedelta(nanoseconds=1)
+        last = max(local_starts.max(), final_instant.tz_localize(None)).normalize()
+        events = pd.DataFrame({
+            'station': df['station_id'],
+            'day': local_starts.dt.normalize(),
+            'slot': (local_starts.dt.hour * 60 + local_starts.dt.minute) // width,
+        }).dropna()
+        day_range = pd.date_range(events.day.min(), last, freq='D')
+        noon = (day_range + pd.Timedelta(hours=12)).tz_localize(self.timezone)
+        flags = calendar.features(noon).reset_index(drop=True)
+        weekdays = day_range.dayofweek.to_numpy()
+        summer = np.array([bool(t.dst()) for t in noon])
+        weights = np.exp2(-np.asarray((last - day_range) / RECENCY_HALF_LIFE))
 
-        global_pairs = []
-        for st_dict in self.session_dists.values():
-            for v in st_dict.values():
-                if len(v) > 0:
-                    global_pairs.append(v)
-        if global_pairs:
-            return np.concatenate(global_pairs)
+        profiles = {}
+        for station, group in events.groupby('station'):
+            if str(station) not in self.station_capacities:
+                continue
+            dates = slice(day_range.get_loc(group.day.min()), None)
+            counts = group.groupby(['day', 'slot']).size().unstack(fill_value=0)
+            daily = counts.reindex(index=day_range[dates], columns=range(1440 // width), fill_value=0)
+            profiles[str(station)] = (daily.to_numpy(dtype=np.int32), weekdays[dates], summer[dates],
+                                      weights[dates], flags.iloc[dates])
+        return profiles
 
-        raise ValueError(
-            f"No session data available for station={station}, hour={hour} "
-            f"(and no global fallback)."
-        )
+    def _sample_arrival_profile(self, station, weekday, summer, signals):
+        if signals is not None:
+            fitted = getattr(self, 'calendar_profiles', {}).get(station)
+            if fitted is not None:
+                profiles, weekdays, summer_days, weights, flags = fitted
+                open_days = (flags['site_closed'] == 0) | (flags['site_open'] == 1)
+                same_public = (flags['public_holiday'] == signals['public_holiday']).to_numpy(dtype=bool)
+                school = signals['school_holiday']
+                same_school = np.ones(len(flags), dtype=bool) if pd.isna(school) else (
+                    flags['school_holiday'] == school
+                ).to_numpy(dtype=bool)
+                same_open = (flags['site_open'] == signals['site_open']).to_numpy(dtype=bool)
+                same_kind = (weekdays >= 5) == (weekday >= 5)
+                comparable = open_days.to_numpy(dtype=bool) & same_kind
+                pools = [same_public & same_school & same_open, same_public & same_school,
+                         same_public, np.ones(len(flags), dtype=bool)]
+                for similar in pools:
+                    candidates = similar & comparable
+                    if not candidates.any():
+                        continue
+                    same_weekday = candidates & (weekdays == weekday)
+                    if same_weekday.sum() >= 8:
+                        candidates = same_weekday
+                    same_clock = candidates & (summer_days == summer)
+                    if same_clock.sum() >= 8:
+                        candidates = same_clock
+                    indices = np.flatnonzero(candidates)
+                    probabilities = weights[indices]
+                    sample = self.rng.choice(indices, p=probabilities / probabilities.sum())
+                    return profiles[sample]
+                return np.zeros(1440 // self.statistics_resolution_minutes, dtype=np.int32)
+        pool, cdf = self.connection_dists[station][weekday, summer]
+        return pool[cdf.searchsorted(self.rng.random(), side='right')]
 
-    def _get_df_for_station(self, source, station: str | None):
-        if isinstance(source, dict):
-            if station in source and source[station] is not None:
-                return source[station]
-            if "global" in source:
-                return source["global"]
-            raise KeyError(f"No distribution for station={station}")
-        return source
+    def _quarter_profile(self, counts, day):
+        """Allocate each arrival once, before slicing the day into simulation steps."""
+        per_bin = self.statistics_resolution_minutes // 15
+        if per_bin == 1:
+            return counts
+        quarters = np.zeros(96, dtype=np.int32)
+        clock_change = day.utcoffset() != (day - pd.Timedelta(hours=12)).utcoffset()
+        for slot in np.flatnonzero(counts):
+            start = slot * per_bin
+            candidates = np.arange(start, start + per_bin)
+            # On a spring-forward day, an hour of a two-hour bin can be missing.
+            if clock_change:
+                wall = pd.Timestamp(day.date()) + pd.to_timedelta(candidates * 15, unit="min")
+                valid = wall.tz_localize(self.timezone, nonexistent="NaT", ambiguous=True).notna()
+                candidates = candidates[valid]
+                if not len(candidates):
+                    continue
+            chosen = self.rng.choice(candidates, size=int(counts[slot]))
+            np.add.at(quarters, chosen, 1)
+        return quarters
 
-    def _hour_values(self, source, hour: int, station: str | None) -> np.ndarray:
-        df = self._get_df_for_station(source, station)
-        if hour in df.columns:
-            vals = df[hour].to_numpy()
-            return vals[~pd.isna(vals)]
-        if hour in df.index:
-            s = df.loc[hour]
-            vals = s.to_numpy() if isinstance(s, pd.Series) else s.to_numpy().ravel()
-            return vals[~pd.isna(vals)]
-        if isinstance(df.index, pd.MultiIndex) and "hour" in df.index.names:
-            s = df.xs(hour, level="hour", drop_level=False)
-            vals = s.to_numpy().ravel()
-            return vals[~pd.isna(vals)]
-        if "hour" in df.columns:
-            vals = df[df["hour"] == hour].values.ravel()
-            return vals[~pd.isna(vals)]
-        raise KeyError(f"Could not extract values for hour={hour} (station={station}).")
-
-    def _sample_from_dist(self, source, hour: int, station: str | None, size: int = 1) -> np.ndarray:
-        vals = self._hour_values(source, hour, station)
-        if vals.size == 0:
-            raise ValueError(f"No empirical values for hour={hour} (station={station}).")
-        idx = self.rng.integers(0, vals.size, size=size)
-        return vals[idx].astype(float)
+    def _arrivals(self, when: pd.Timestamp, dt_hours: float, profiles: dict, calendar=None) -> dict[str, int]:
+        """Draw one day per station and reuse it throughout this forecast."""
+        if dt_hours <= 0:
+            raise ValueError("dt_hours must be positive")
+        if calendar is None:
+            calendar = getattr(self, 'calendar', None)
+        arrivals = dict.fromkeys(self.station_capacities, 0)
+        stop = when + pd.Timedelta(hours=dt_hours)
+        quarter = pd.Timedelta(minutes=15)
+        while when < stop:
+            slot = when.hour * 4 + when.minute // 15
+            next_slot = when + quarter - pd.Timedelta(
+                minutes=when.minute % 15, seconds=when.second, microseconds=when.microsecond,
+                nanoseconds=when.nanosecond,
+            )
+            fraction = (min(stop, next_slot) - when) / quarter
+            # The allocated profile has one bin per wall-clock quarter. The two
+            # occurrences of an autumn clock change share that single bin.
+            if when.fold:
+                when = next_slot
+                continue
+            day = when.date()
+            missing = [station for station in arrivals if (station, day) not in profiles]
+            if missing:
+                noon = pd.Timestamp(day).replace(hour=12).tz_localize(self.timezone)
+                signals = None if calendar is None else calendar.features(pd.DatetimeIndex([noon])).iloc[0]
+                closed = signals is not None and signals['site_closed'] and not signals['site_open']
+                for station in missing:
+                    counts = None if closed else self._sample_arrival_profile(
+                        station, when.dayofweek, bool(noon.dst()), signals,
+                    )
+                    profiles[station, day] = None if closed else self._quarter_profile(counts, noon)
+            for station in arrivals:
+                profile = profiles[station, day]
+                count = int(profile[slot]) if profile is not None else 0
+                if count and fraction == 1:
+                    arrivals[station] += count
+                elif count:
+                    # Reuse the same event times when adjacent steps split a quarter.
+                    key = (station, day, slot)
+                    if key not in profiles:
+                        profiles[key] = self.rng.random(count)
+                    times = profiles[key]
+                    start = 1 - (next_slot - when) / quarter
+                    end = 1 - (next_slot - min(stop, next_slot)) / quarter
+                    arrivals[station] += int(np.count_nonzero((start <= times) & (times < end)))
+            when = next_slot
+        return arrivals
 
     def _gen_ev_id(self) -> str:
         return f"ev-{uuid.uuid4().hex[:12]}"
@@ -141,6 +232,9 @@ class ForecasterSim:
             s: {} for s in self.station_capacities
         }
 
+    def _local_time(self, timestamp: pd.Timestamp) -> pd.Timestamp:
+        return timestamp.tz_convert(self.timezone) if timestamp.tzinfo is not None else timestamp
+
     def sample_new_evs(
         self,
         time_index: pd.Timestamp,
@@ -149,16 +243,14 @@ class ForecasterSim:
         p_max_kw: float = 11.0,
         max_resamples: int = 20,
         respect_capacity: bool = True,
+        profiles: dict | None = None,
+        calendar=None,
     ) -> dict[str, list[str]]:
-        hour = int(time_index.hour)
+        local = self._local_time(time_index)
         admitted: dict[str, list[str]] = {s: [] for s in self.station_capacities}
 
         if new_evs is None:
-            arrivals: dict[str, int] = {}
-            for s in self.station_capacities:
-                raw = float(self._sample_from_dist(self.connection_dists, hour, s, 1)[0])
-                n = int(max(round(raw * dt_hours), 0))
-                arrivals[s] = n
+            arrivals = self._arrivals(local, dt_hours, profiles if profiles is not None else {}, calendar)
         else:
             arrivals = {
                 s: int(max(v, 0))
@@ -182,7 +274,7 @@ class ForecasterSim:
                 ok = False
                 attempts = 0
                 while attempts < max_resamples and not ok:
-                    pair = self._sample_session_pair(s, hour, size=1)[0]
+                    pair = self._sample_session_pair(s, local)
                     T, E = float(pair[0]), float(pair[1])
                     ok = (E > 0) and (T > 0) and (E <= p_max_kw * T)
                     attempts += (not ok)
@@ -201,7 +293,7 @@ class ForecasterSim:
                 logger.warning(
                     "station %s, hour %d: resample limit (%d) exhausted for "
                     "%d of %d EVs — check p_max_kw (%.1f) vs data",
-                    s, hour, max_resamples, admit_target - k, admit_target, p_max_kw,
+                    s, local.hour, max_resamples, admit_target - k, admit_target, p_max_kw,
                 )
 
         return admitted
@@ -216,7 +308,7 @@ class ForecasterSim:
         Disconnect EVs only when (remaining_energy <= 0) AND (remaining_time <= 0).
         Returns {station: [disconnected_ev_ids]}.
         """
-        disconnected: Dict[str, List[str]] = {s: [] for s in self.station_capacities}
+        disconnected: Dict[str, List[str]] = {s: [] for s in self.state}
         dE = power_kw * dt_hours
 
         for s, evs in self.state.items():
@@ -260,7 +352,7 @@ class ForecasterSim:
                 to_remove = sorted_ids[:diff]
                 for ev_id in to_remove:
                     del self.state[s][ev_id]
-                removed[s].extend(to_remove)
+                removed.setdefault(s, []).extend(to_remove)
 
         need: dict[str, int] = {}
         for s, obs in observed_stations_evs.items():
@@ -296,11 +388,11 @@ class ForecasterSim:
                     added.setdefault(s, []).append(ev_id)
 
         if unknown_need:
-            hour = int(time_index.hour)
+            local = self._local_time(time_index)
             for s, n in unknown_need.items():
                 for _ in range(n):
                     try:
-                        pair = self._sample_session_pair(s, hour, size=1)[0]
+                        pair = self._sample_session_pair(s, local)
                         T, E = float(pair[0]), float(pair[1])
                     except Exception:
                         T, E = 2.0, 10.0  # conservative fallback
@@ -314,6 +406,61 @@ class ForecasterSim:
         final_counts = {s: len(self.state[s]) for s in self.state}
         return {"removed": removed, "added": added, "final_counts": final_counts}
 
+    def _sample_observed_residual(self, station, when, age, power_kw) -> tuple[float, float]:
+        started_at = self._local_time(when - pd.Timedelta(hours=age))
+        for key in self._pool_keys(station, started_at):
+            pool = self.session_dists.get(key)
+            if pool is None:
+                continue
+            durations, energies = pool.T
+            survivors = pool[(durations > age) & (energies <= power_kw * durations)]
+            if len(survivors) >= 4 or (len(key) <= 2 and len(survivors)):
+                duration, energy = survivors[self.rng.integers(len(survivors))]
+                return float(duration - age), float(max(energy - power_kw * age, 0.0))
+
+        # The active session can outlive the completed durations in training.
+        # Use the observed tail spread for its residual stay and zero energy:
+        # the feasible completed pairs would have finished charging by this age.
+        pool = self.session_dists.get((None,), np.empty((0, 2)))
+        durations, energies = pool.T
+        feasible = durations[energies <= power_kw * durations]
+        if len(feasible):
+            tail_start = np.quantile(feasible, 0.8)
+            tail = feasible[feasible >= tail_start]
+            return float(max(tail[self.rng.integers(len(tail))] - tail_start, 0.25)), 0.0
+
+        duration, energy = (8.0, 30.0) if station in self.station_capacities else (2.0, 10.0)
+        return max(duration - age, 0.25), max(min(energy, power_kw * duration) - power_kw * age, 0.0)
+
+    def _initialize_observed_ages(self, when, counts, ages, power_kw) -> None:
+        if counts is None:
+            counts = {station: len(values) for station, values in ages.items()}
+        for station, count in counts.items():
+            connected = self.state.setdefault(station, {})
+            station_ages = ages.get(station, [])
+            for i in range(count):
+                age = station_ages[i] if i < len(station_ages) else None
+                if age is None or not np.isfinite(age) or age < 0:
+                    age = 0.0
+                duration, energy = self._sample_observed_residual(station, when, age, power_kw)
+                connected[self._gen_ev_id()] = {"remaining_time": duration, "remaining_energy": energy}
+
+    def _warm_up(self, start, dt_hours, power_kw, profiles, calendar) -> None:
+        pool = self.session_dists.get((None,), np.empty((0, 2)))
+        durations, energies = pool.T
+        feasible = durations[energies <= power_kw * durations]
+        if not len(feasible):
+            return
+        # Use elapsed time across local midnight and clock changes. Warm-up
+        # runs as far back as a sampled session could still be connected.
+        warm_up_step = min(dt_hours, 0.25)
+        warm_up_steps = int(np.ceil(feasible.max() / warm_up_step))
+        for remaining in range(warm_up_steps, 0, -1):
+            when = start - pd.Timedelta(hours=remaining * warm_up_step)
+            self.sample_new_evs(time_index=when, dt_hours=warm_up_step, p_max_kw=power_kw,
+                                profiles=profiles, calendar=calendar)
+            self.simulate(time_index=when, dt_hours=warm_up_step, power_kw=power_kw)
+
     def predict(
         self,
         steps: int = 500,
@@ -321,46 +468,54 @@ class ForecasterSim:
         power_kw: float = 11.0,
         start_time: pd.Timestamp = pd.Timestamp(datetime(2025, 1, 1)),
         observed_counts: Optional[Dict[str, int]] = None,
+        observed_ages: dict[str, list[float]] | None = None,
+        input_mode: str = "live",
+        calendar=None,
     ) -> pd.DataFrame:
         """Run a forward simulation and return presence / energy time series.
 
-        Parameters
-        ----------
-        observed_counts : dict mapping station_id (str) → number of EVs
-            currently connected.  If provided the internal state is
-            initialised to match these counts (via ``update``) before the
-            simulation starts, so the first predicted step already reflects
-            the real occupancy at *start_time*.
+        Live forecasts seed connected EVs from station counts and, if supplied,
+        elapsed connection hours. Calendar-only forecasts seed occupancy by
+        simulating the preceding hours from the fitted distributions.
         """
+        if input_mode not in {"live", "calendar_only"}:
+            raise ValueError(f"Unknown simulator input mode: {input_mode}")
+        if not np.isfinite(dt_hours) or dt_hours <= 0:
+            raise ValueError("dt_hours must be positive and finite")
+        if not np.isfinite(power_kw) or power_kw < 0:
+            raise ValueError("power_kw must be nonnegative and finite")
+        start_time = pd.Timestamp(start_time)
+        naive_calendar_start = input_mode == "calendar_only" and start_time.tzinfo is None
+        if naive_calendar_start:
+            start_time = start_time.tz_localize(self.timezone)
+
         saved_state = self.snapshot()
         self.reset()
-
-        if observed_counts is not None:
-            self.update(time_index=start_time,
-                        observed_stations_evs=observed_counts)
-
         presence = []
         energy_delivered = []
         times = []
+        profiles = {}
+        try:
+            if input_mode == "calendar_only":
+                self._warm_up(start_time, dt_hours, power_kw, profiles, calendar)
+            elif observed_ages is not None:
+                self._initialize_observed_ages(start_time, observed_counts, observed_ages, power_kw)
+            elif observed_counts is not None:
+                self.update(time_index=start_time, observed_stations_evs=observed_counts)
 
-        for k in range(steps):
-            t = start_time + pd.Timedelta(hours=k * dt_hours)
-            self.sample_new_evs(time_index=t, dt_hours=dt_hours)
+            for k in range(steps):
+                t = start_time + pd.Timedelta(hours=k * dt_hours)
+                self.sample_new_evs(time_index=t, dt_hours=dt_hours, p_max_kw=power_kw,
+                                    profiles=profiles, calendar=calendar)
+                self.simulate(time_index=t, dt_hours=dt_hours, power_kw=power_kw)
+                evs = [info for station in self.state.values() for info in station.values()]
+                presence.append(len(evs))
+                energy_delivered.append(sum(min(ev["remaining_energy"], power_kw * dt_hours) for ev in evs))
+                times.append(t.tz_localize(None) if naive_calendar_start else t)
+        finally:
+            self.state = saved_state
 
-            self.simulate(time_index=t, dt_hours=dt_hours, power_kw=power_kw)
-
-            n_connected = sum(len(v) for v in self.state.values())
-            deliverable = 0.0
-            for s, evs in self.state.items():
-                for ev_id, info in evs.items():
-                    if info["remaining_energy"] > 0:
-                        deliverable += min(info["remaining_energy"], power_kw * dt_hours)
-
-            presence.append(n_connected)
-            energy_delivered.append(deliverable)
-            times.append(t)
-
-        results = pd.DataFrame(
+        return pd.DataFrame(
             {
                 "connected_evs": presence,
                 "energy_delivered_kwh": energy_delivered,
@@ -368,12 +523,6 @@ class ForecasterSim:
             },
             index=pd.DatetimeIndex(times, name="time"),
         )
-
-        self.state = {
-            s: {e: dict(info) for e, info in evs.items()}
-            for s, evs in saved_state.items()
-        }
-        return results
 
     # convenience
     def counts(self) -> Dict[str, int]:
@@ -386,36 +535,26 @@ class ForecasterSim:
         }
 
 
+class InsufficientHistoryError(ValueError):
+    """No complete training or calibration window for the requested horizon."""
+
+
 class ForecasterReg:
-    """
-    Direct multi-step LightGBM forecaster for EV presence and energy consumption.
+    """Two shared LightGBM models for all leads, one per physical quantity.
 
-    Uses ``generate_ev_timeseries`` to convert raw session data into regular
-    time series, then builds lagged features and trains one LightGBM regressor
-    per forecast step (direct strategy).
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Raw charging-session DataFrame (must contain start_time,
-        end_time_connection, energy (kWh), etc.).
-    freq : str
-        Resolution of the time series and forecasts (e.g. '1h', '15min').
-    horizon : int or None
-        Number of future steps to forecast.  If *None* it is computed as the
-        number of steps that fit in 24 hours at the given ``freq``
-        (e.g. 24 for '1h', 96 for '15min').
-    n_lags : int or None
-        Number of past steps used as lag features.  Defaults to ``horizon``.
-    timezone : str
-        Timezone forwarded to ``generate_ev_timeseries``.
-    lgb_params : dict or None
-        Extra keyword arguments forwarded to every ``lgb.LGBMRegressor``.
+    Feature rows describe the information available at an issue time. At fit
+    and predict time each row is paired with the lead and target calendar.
     """
 
-    # --------------------------------------------------------------------- #
-    #  init
-    # --------------------------------------------------------------------- #
+    # A full Cartesian product of two years at 15 min and 96 leads would
+    # require >5 GiB just for one copy of the lag matrix in float32.
+    # Plain live artifacts from before input modes retain their original behavior.
+    input_mode = "live"
+    calendar = None
+    use_connection_ages = False
+    MAX_TRAIN_PAIRS = 320_000
+    PREDICT_BATCH_SIZE = 16_384
+
     def __init__(
         self,
         df: pd.DataFrame,
@@ -424,455 +563,396 @@ class ForecasterReg:
         lags: Optional[list] = None,
         timezone: str = "UTC",
         lgb_params: Optional[Dict[str, Any]] = None,
+        *, input_mode="live", calendar=None, use_connection_ages=False, statistics_resolution_minutes=15,
     ) -> None:
         self.df = df
+        self.statistics_resolution_minutes = statistics_minutes(statistics_resolution_minutes)
+        self.input_mode = input_mode
+        self.calendar = calendar
+        self.use_connection_ages = use_connection_ages
+        if input_mode not in ("live", "calendar_only"):
+            raise ValueError("Unsupported regression input mode")
         self.freq = freq
         self.timezone = timezone
-
-        steps_per_day = int(pd.Timedelta("24h") / pd.Timedelta(freq))
-        self.horizon = horizon if horizon is not None else steps_per_day
+        self.delta = pd.Timedelta(freq)
+        if self.delta <= pd.Timedelta(0):
+            raise ValueError("freq must be positive")
+        self.horizon = horizon if horizon is not None else int(pd.Timedelta("24h") / self.delta)
+        if self.horizon < 1:
+            raise ValueError("horizon must be positive")
         self.lags = lags if lags is not None else self.horizon
+        per_hour = max(int(pd.Timedelta("1h") / self.delta), 1)
+        configured = range(1, self.lags + 1) if isinstance(self.lags, int) else self.lags
+        self.lag_steps = sorted(set(configured) | set(range(1, min(4 * per_hour, 17) + 1)))
+        if self.lag_steps[0] < 1:
+            raise ValueError("lags must be positive")
+        self.windows = [w for w in (per_hour, 4 * per_hour, 24 * per_hour) if w >= 2]
+        self.lag_window = max(self.lag_steps[-1], *self.windows)
+        # Twenty previous weekdays span up to four weeks, plus the DST boundary.
+        self.history_steps = max(self.lag_window, int(np.ceil(pd.Timedelta(days=30) / self.delta)))
         self.lgb_params = lgb_params or {}
+        self.feature_cols: list[str] = []
+        self.model_presence: lgb.LGBMRegressor | None = None
+        self.model_energy: lgb.LGBMRegressor | None = None
 
-        self.models_presence: List[lgb.LGBMRegressor] = []
-        self.models_energy: List[lgb.LGBMRegressor] = []
-        self.feature_cols: List[str] = []
-        self._is_trained: bool = False
+    def _signals(self, source, as_of):
+        """Instantaneous connections and energy reported by completed sessions.
 
-    # --------------------------------------------------------------------- #
-    #  format – feature engineering
-    # --------------------------------------------------------------------- #
-    def format(
-        self,
-        df: Optional[pd.DataFrame] = None,
-        *,
-        inference: bool = False,
-    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-        """Build feature / target matrices from raw session data.
-
-        1. Convert sessions → regular time series via ``generate_ev_timeseries``.
-        2. Create lag features for the last ``n_lags`` steps (presence + energy)
-           plus calendar features (hour, day-of-week, month, weekend flag).
-        3. When ``inference`` is False (training), create target columns for the next
-           ``horizon`` steps and keep rows where features and all targets are finite.
-           When ``inference`` is True, skip targets and keep rows where features alone
-           are finite — so the latest time step (no future observations yet) remains.
-
-        Returns
-        -------
-        X : pd.DataFrame            – feature matrix (rows = valid time steps)
-        Y_presence : pd.DataFrame   – target matrix for presence (empty when ``inference``)
-        Y_energy : pd.DataFrame     – target matrix for energy consumed (empty when ``inference``)
+        A connection is present on [start, end). Neither its final energy nor
+        its future departure is available while the connection is open.
         """
-        source = df if df is not None else self.df
-
-        # 1. Session data → time series
-        ts = generate_ev_timeseries(source, freq=self.freq, timezone=self.timezone)
-        presence = ts["presence"].astype(float)
-        energy = ts["energy_consumed"].astype(float)
-
-        # 2. Feature matrix — build all columns up-front, then concat once
-        steps_per_hour = max(int(pd.Timedelta("1h") / pd.Timedelta(self.freq)), 1)
-
-        # Fractional hour-of-day (e.g. 10.25 for 10:15)
-        hour_of_day = ts.index.hour + ts.index.minute / 60.0
-        # Cyclical encoding of time-of-day and day-of-week
-        hour_rad = 2 * np.pi * hour_of_day / 24.0
-        dow_rad = 2 * np.pi * ts.index.dayofweek / 7.0
-
-        calendar = {
-            "hour": hour_of_day,
-            "hour_sin": np.sin(hour_rad),
-            "hour_cos": np.cos(hour_rad),
-            "dayofweek": ts.index.dayofweek,
-            "dow_sin": np.sin(dow_rad),
-            "dow_cos": np.cos(dow_rad),
-            "month": ts.index.month,
-            "is_weekend": (ts.index.dayofweek >= 5).astype(int),
-        }
-
-        # Lag features: merge user-specified strategic lags with a dense recent window
-        if isinstance(self.lags, list):
-            strategic = set(self.lags)
+        starts = pd.to_datetime(source["start_time"], utc=True)
+        ends = pd.to_datetime(source["end_time_connection"], utc=True)
+        valid = starts.notna() & (ends.isna() | (ends > starts))
+        starts, ends = starts[valid], ends[valid]
+        if as_of is None:
+            if not ends.notna().any():
+                raise InsufficientHistoryError("No completed sessions for training")
+            first, last = starts.min().floor(self.freq), ends.max().ceil(self.freq)
         else:
-            strategic = set(range(1, self.lags + 1))
-        recent_window = set(range(1, min(steps_per_hour * 4, 17) + 1))
-        all_lags = sorted(strategic | recent_window)
+            last = pd.to_datetime(as_of, utc=True).floor(self.freq)
+            first = last - self.history_steps * self.delta
 
-        lags = {}
-        for lag in all_lags:
-            lags[f"presence_lag_{lag}"] = presence.shift(lag)
-            lags[f"energy_lag_{lag}"] = energy.shift(lag)
+        grid = pd.date_range(first, last, freq=self.delta)
+        ended = ends.notna() & (ends <= last)
+        done = ends[ended].sort_values()
+        n_starts = starts.sort_values().searchsorted(grid, side="right")
+        n_ends = done.searchsorted(grid, side="right")
+        # Completed kWh is a causal feature. The energy *target* still uses
+        # interval consumption, which is known retrospectively at training.
+        energy = source.loc[done.index, "energy (kWh)"].fillna(0).to_numpy(dtype=float)
+        before = done.searchsorted(first - self.delta, side="right")
+        cumulative = np.r_[0.0, energy.cumsum()][np.r_[before, n_ends]]
+        time = grid.tz_convert(self.timezone)
+        return pd.DataFrame({
+            "presence": n_starts - n_ends,
+            "energy": np.diff(cumulative),
+        }, index=time)
 
-        # Rolling statistics over recent windows
-        for win in [steps_per_hour, steps_per_hour * 4, steps_per_hour * 24]:
-            if win < 2:
-                continue
-            lags[f"presence_rmean_{win}"] = presence.shift(1).rolling(win).mean()
-            lags[f"presence_rstd_{win}"] = presence.shift(1).rolling(win).std()
-            lags[f"energy_rmean_{win}"] = energy.shift(1).rolling(win).mean()
-            lags[f"energy_rstd_{win}"] = energy.shift(1).rolling(win).std()
+    def format(self, df=None, *, inference=False, as_of=None, with_history=False):
+        """Build origin features and, for training only, the next H targets.
 
-        feats = pd.concat(
-            [pd.DataFrame(calendar, index=ts.index),
-             pd.DataFrame(lags, index=ts.index)],
-            axis=1,
+        Supplying as_of creates a fixed lookback ending on the UTC grid even
+        after long idle periods. Set with_history=True and pass the fourth
+        result to predict(history=...) when using fresh observations.
+        """
+        if as_of is not None and not inference:
+            raise ValueError("as_of is only valid at inference")
+        if self.input_mode == "calendar_only" and inference:
+            if as_of is None:
+                raise ValueError("calendar_only inference requires an issue time")
+            idx = pd.DatetimeIndex([pd.Timestamp(as_of).tz_convert("UTC").floor(self.freq)]).tz_convert(self.timezone)
+            X = pd.DataFrame({"hour": idx.hour + idx.minute / 60, "dayofweek": idx.dayofweek, "month": idx.month}, index=idx)
+            # No emission-time sessions, lags, or observed occupancy.
+            return X, pd.DataFrame(), pd.DataFrame(), *((self.frozen_history,) if with_history else ())
+        source = (self.df if df is None else df).reset_index(drop=True)
+        ts = self._signals(source, as_of)
+        history = (ts.presence,) if with_history else ()
+        if as_of is not None:
+            # Only the short-term features need an explicit matrix of lags.
+            ts = ts.tail(self.lag_window + 1)
+        idx = ts.index
+        cols = {
+            "hour": idx.hour + idx.minute / 60,
+            "dayofweek": idx.dayofweek,
+            "month": idx.month,
+            "presence_now": ts.presence,
+            "energy_completed": ts.energy,
+        }
+        if self.input_mode == "calendar_only":
+            cols = {k: cols[k] for k in ("hour", "dayofweek", "month")}
+        elif self.use_connection_ages:
+            from .input_modes import age_counts
+            cols.update(age_counts(source.start_time, source.end_time_connection, idx))
+        for name in (() if self.input_mode == "calendar_only" else ("presence", "energy")):
+            series = ts[name]
+            for lag in self.lag_steps:
+                cols[f"{name}_lag_{lag}"] = series.shift(lag)
+            for window in self.windows:
+                rolling = series.shift(1).rolling(window)
+                cols[f"{name}_rmean_{window}"] = rolling.mean()
+                cols[f"{name}_rstd_{window}"] = rolling.std()
+        X = pd.DataFrame(cols, index=idx).dropna()
+        if inference:
+            return X, pd.DataFrame(), pd.DataFrame(), *history
+
+        realized = generate_ev_timeseries(source, freq=self.freq, timezone=self.timezone)
+        X = X.iloc[:-self.horizon]
+
+        def targets(series):
+            return pd.DataFrame({
+                f"t+{lead}": series.shift(-lead).reindex(X.index)
+                for lead in range(1, self.horizon + 1)
+            }, index=X.index)
+
+        return X, targets(ts.presence), targets(realized.energy_consumed), *history
+
+    def _pairs(self, n):
+        """Keep every origin and spread leads across the entire horizon."""
+        count = min(self.horizon, max(1, self.MAX_TRAIN_PAIRS // n))
+        origins = np.repeat(np.arange(n), count)
+        if count == self.horizon:
+            return origins, np.tile(np.arange(1, self.horizon + 1), n)
+        # Stratified systematic sample with reproducible random phase per
+        # origin, independent of time of day and day of week.
+        phase = np.random.default_rng(0).random(n)
+        leads = (phase[:, None] + np.arange(count)) * (self.horizon / count)
+        return origins, leads.astype(int).ravel() + 1
+
+    @staticmethod
+    def _calendar_features(issue, target, history, statistics_resolution_minutes=15):
+        """Same local clock time on previous dates, censored at each issue.
+
+        Skip missing spring slots. On the autumn fold use the first occurrence.
+        The absolute-time check also covers 23-hour days and horizons over 24h.
+        """
+        wall = history.index.tz_localize(None)
+        keep = ~wall.duplicated(keep="first")
+        wall = wall[keep]
+        observed = history.index[keep]
+        values = history.to_numpy(dtype=float)[keep]
+        width = pd.Timedelta(minutes=statistics_resolution_minutes)
+        step = history.index[1] - history.index[0] if len(history) > 1 else width
+        aggregate = width > step
+        if aggregate:
+            # Average within each local day/bin before comparing different days.
+            # Keep the last actual observation time to guard against future data.
+            grouped = pd.DataFrame({"value": values, "at": observed}).groupby(wall.floor(width))
+            bins = grouped.agg({"value": "mean", "at": "max"})
+            wall = bins.index
+            values = bins.value.to_numpy()
+            observed = pd.DatetimeIndex(bins["at"])
+        local = target.tz_localize(None).to_numpy(dtype="datetime64[ns]")
+        day = local.astype("datetime64[D]")
+        clock = local - day
+        at = issue.tz_localize(None).to_numpy(dtype="datetime64[ns]")
+        if aggregate:
+            clock = clock // width.to_timedelta64() * width.to_timedelta64()
+        # A partial bin at the issue must not change when training sees its tail.
+        end_offset = width.to_timedelta64() if aggregate else np.timedelta64(0, "ns")
+        latest = np.minimum(day - 1, (at - clock - end_offset).astype("datetime64[D]"))
+
+        def lookup(dates):
+            positions = wall.get_indexer(dates + clock)
+            available = (positions >= 0) & (observed.take(positions) <= issue)
+            if aggregate:
+                available &= dates + clock + end_offset <= at
+            return np.where(available, values[positions], np.nan)
+
+        codes, times = target.factorize()
+        dst = np.array([bool(t.dst()) for t in times], dtype=np.int8)
+        result = {
+            "target_dst": dst[codes],
+            "presence_day_ago": lookup(day - 1),
+            "presence_week_ago": lookup(day - 7),
+        }
+        # Keep missing history distinct from an observed zero on short series.
+        weekdays = np.column_stack([
+            lookup(np.busday_offset(latest, -i, roll="backward")) for i in range(20)
+        ])
+        for n in (5, 20):
+            recent = pd.DataFrame(weekdays[:, :n])
+            result[f"weekday_mean_{n}"] = recent.mean(axis=1).to_numpy()
+            result[f"weekday_median_{n}"] = recent.median(axis=1).to_numpy()
+        return result
+
+    def _design(self, X, origins, leads, history=None):
+        issue = X.index.take(origins)
+        target = issue + leads * self.delta
+        if history is None:
+            history = self._signals(self.df, None).presence
+        values = X.to_numpy(dtype=np.float32, copy=False)[origins]
+        long = pd.DataFrame(values, columns=X.columns)
+        long["step"] = leads
+        long["target_hour"] = target.hour + target.minute / 60
+        long["target_dayofweek"] = target.dayofweek
+        long["target_weekend"] = (target.dayofweek >= 5).astype(int)
+        if self.input_mode == "calendar_only":
+            from .input_modes import frozen_profile
+            features = {"historical_slot_mean": frozen_profile(
+                issue, target, history, self.statistics_resolution_minutes,
+            )}
+        else:
+            features = self._calendar_features(issue, target, history, self.statistics_resolution_minutes)
+        if self.calendar is not None:
+            distinct = target.unique()
+            cal = self.calendar.features(distinct).reindex(target)
+            for k in cal:
+                values_at_issue = cal[k].to_numpy()
+                if self.calendar.available_from is not None and k != "public_holiday":
+                    values_at_issue = np.where(issue >= self.calendar.available_from, values_at_issue, np.nan)
+                features[k] = values_at_issue
+        for name, column in features.items():
+            long[name] = column
+        return long
+
+    def _fit(self, X, presence, energy, history, params, *, energy_until=None):
+        if X.empty:
+            raise InsufficientHistoryError("Insufficient history for training")
+        # Identical final fits must not depend on which histogram layout won
+        # LightGBM's timing probe, or on the order of parallel reductions.
+        params = dict(params)
+        params.setdefault("deterministic", True)
+        if params["deterministic"] and not params.get("force_row_wise"):
+            params.setdefault("force_col_wise", True)
+        if self.input_mode == "calendar_only":
+            self.frozen_history = history.copy()
+        self.feature_cols = list(X.columns)
+        origins, leads = self._pairs(len(X))
+        design = self._design(X, origins, leads, history)
+        indices = (origins, leads - 1)
+        age = (X.index[-1] - X.index.take(origins)) / RECENCY_HALF_LIFE
+        weights = np.exp2(-np.asarray(age))
+        weights /= weights.mean()
+        self.model_presence = lgb.LGBMRegressor(**params).fit(
+            design, presence.to_numpy()[indices], sample_weight=weights,
+        )
+        energy_targets = energy.to_numpy()[indices]
+        if energy_until is not None:
+            # A target at t covers [t, t + delta). An open session's final
+            # kWh would leak into every overlapping interval, even before issue.
+            known = X.index.take(origins) + (leads + 1) * self.delta <= energy_until
+            if not known.any():
+                raise InsufficientHistoryError("No known energy labels before calibration")
+            design = design.loc[known]
+            energy_targets = energy_targets[known]
+            weights = weights[known]
+            weights /= weights.mean()
+        self.model_energy = lgb.LGBMRegressor(**params).fit(
+            design, energy_targets, sample_weight=weights,
         )
 
-        # 3. Target matrices (training only — future shifts drop the tail at inference)
-        if inference:
-            valid = feats.notna().all(axis=1)
-            X = feats.loc[valid]
-            Y_presence = pd.DataFrame()
-            Y_energy = pd.DataFrame()
-        else:
-            targets_presence = pd.DataFrame(
-                {f"t+{h}": presence.shift(-h) for h in range(1, self.horizon + 1)},
-                index=ts.index,
-            )
-            targets_energy = pd.DataFrame(
-                {f"t+{h}": energy.shift(-h) for h in range(1, self.horizon + 1)},
-                index=ts.index,
-            )
-            valid = (
-                feats.notna().all(axis=1)
-                & targets_presence.notna().all(axis=1)
-                & targets_energy.notna().all(axis=1)
-            )
-            X = feats.loc[valid]
-            Y_presence = targets_presence.loc[valid]
-            Y_energy = targets_energy.loc[valid]
-
-        self.feature_cols = list(X.columns)
-        return X, Y_presence, Y_energy
-
-    # --------------------------------------------------------------------- #
-    #  train
-    # --------------------------------------------------------------------- #
-    def train(
-        self,
-        df: Optional[pd.DataFrame] = None,
-        lgb_params: Optional[Dict[str, Any]] = None,
-        verbose: int = -1,
-    ) -> "ForecasterReg":
-        """Train ``horizon`` LightGBM models for each target (presence, energy).
-
-        Parameters
-        ----------
-        df : pd.DataFrame or None
-            Raw session DataFrame to build features from.  If *None* the
-            DataFrame passed at init (``self.df``) is used.  Pass a training
-            subset here to avoid data leakage during evaluation.
-        lgb_params : dict or None
-            Override / extend the default ``lgb_params`` passed at init.
-        verbose : int
-            LightGBM verbosity (``-1`` silences training output).
-
-        Returns
-        -------
-        self
-        """
+    def train(self, df=None, lgb_params=None, verbose=-1):
         params = {**self.lgb_params, **(lgb_params or {})}
         params.setdefault("verbosity", verbose)
-
-        X, Y_presence, Y_energy = self.format(df=df)
-
-        self.models_presence = []
-        self.models_energy = []
-
-        for h in tqdm(range(self.horizon)):
-            model_p = lgb.LGBMRegressor(**params)
-            model_p.fit(X, Y_presence.iloc[:, h])
-            self.models_presence.append(model_p)
-
-            model_e = lgb.LGBMRegressor(**params)
-            model_e.fit(X, Y_energy.iloc[:, h])
-            self.models_energy.append(model_e)
-
-        self._is_trained = True
+        self._fit(*self.format(df=df, with_history=True), params)
         return self
 
-    # --------------------------------------------------------------------- #
-    #  predict
-    # --------------------------------------------------------------------- #
-    def predict(self, X: pd.DataFrame) -> pd.DataFrame:
-        """Predict ``horizon`` steps ahead for every row in *X*.
-
-        Parameters
-        ----------
-        X : pd.DataFrame
-            Feature matrix with the same columns produced by ``format()``.
-            Typically the last available row(s) from the formatted dataset, or
-            hand-crafted feature vectors for an arbitrary forecast origin.
-
-        Returns
-        -------
-        pd.DataFrame
-            Long-format DataFrame with columns ``[origin, time, presence, energy_consumed]``
-            where *origin* is the index value of the input row and *time* is the
-            forecasted timestamp.
-        """
-        if not self._is_trained:
+    def _predictions(self, X, history=None):
+        """Return two origin-by-lead matrices without expanding all dates at once."""
+        if self.model_presence is None or self.model_energy is None:
             raise RuntimeError("Call train() before predict().")
+        X = X[self.feature_cols]
+        if self.input_mode == "calendar_only":
+            history = self.frozen_history
+        if history is None:
+            history = self._signals(self.df, None).presence
+        n = len(X) * self.horizon
+        p, e = np.empty(n), np.empty(n)
+        for start in range(0, n, self.PREDICT_BATCH_SIZE):
+            part = slice(start, min(start + self.PREDICT_BATCH_SIZE, n))
+            rows, offsets = np.divmod(np.arange(part.start, part.stop), self.horizon)
+            design = self._design(X, rows, offsets + 1, history)
+            p[part] = self.model_presence.predict(design)
+            e[part] = self.model_energy.predict(design)
+        return p.reshape(len(X), self.horizon), e.reshape(len(X), self.horizon)
 
+    def predict(self, X: pd.DataFrame, *, history=None) -> pd.DataFrame:
         if isinstance(X, pd.Series):
             X = X.to_frame().T
-
-        X_feat = X[self.feature_cols]
-        freq_td = pd.Timedelta(self.freq)
-
-        records: List[Dict[str, Any]] = []
-        for i, origin in enumerate(X.index):
-            for h in range(self.horizon):
-                records.append({
-                    "origin": origin,
-                    "time": origin + (h + 1) * freq_td,
-                    "presence": self.models_presence[h].predict(
-                        X_feat.iloc[[i]]
-                    )[0],
-                    "energy_consumed": self.models_energy[h].predict(
-                        X_feat.iloc[[i]]
-                    )[0],
-                })
-
-        return pd.DataFrame.from_records(records)
+        p, e = self._predictions(X, history)
+        origins = X.index.repeat(self.horizon)
+        leads = np.tile(np.arange(1, self.horizon + 1), len(X))
+        return pd.DataFrame({
+            "origin": origins,
+            "time": origins + leads * self.delta,
+            "presence": p.ravel(),
+            "energy_consumed": e.ravel(),
+        })
 
 
 class ForecasterRegProb(ForecasterReg):
-    """
-    Probabilistic extension of :class:`ForecasterReg` using *conformal prediction*.
+    """Shared regressors with signed residual quantiles per origin hour and lead."""
 
-    During training the formatted dataset is split temporally into a
-    **training** set and a **calibration** set.  The LightGBM models are fitted
-    on the training portion; residuals are then collected on the calibration
-    portion and grouped by **(hour-of-prediction, step-ahead)**.  For every
-    group the empirical quantiles of the signed errors are stored.
+    DEFAULT_QUANTILES = [0.01, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.99]
+    CALIBRATION_FOLDS = 5
 
-    At prediction time, ``predict_pdf`` adds those error quantiles to the
-    point forecast to produce calibrated prediction quantiles.
-
-    Parameters
-    ----------
-    df, freq, horizon, n_lags, timezone, lgb_params :
-        Forwarded to :class:`ForecasterReg`.
-    cal_fraction : float
-        Fraction of rows (tail of the time-ordered data) reserved for
-        calibration.  Default ``0.2``.
-    quantiles : list[float] or None
-        Probability levels for the error quantiles.
-        Default ``[0.01, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.99]``.
-    """
-
-    DEFAULT_QUANTILES: List[float] = [
-        0.01, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.99,
-    ]
-
-    # ------------------------------------------------------------------ #
-    #  init
-    # ------------------------------------------------------------------ #
     def __init__(
-        self,
-        df: pd.DataFrame,
-        freq: str = "1h",
-        horizon: Optional[int] = None,
-        lags: Optional[list] = None,
-        timezone: str = "UTC",
-        lgb_params: Optional[Dict[str, Any]] = None,
-        cal_fraction: float = 0.2,
-        quantiles: Optional[List[float]] = None,
-    ) -> None:
-        super().__init__(
-            df,
-            freq=freq,
-            horizon=horizon,
-            lags=lags,
-            timezone=timezone,
-            lgb_params=lgb_params,
-        )
+        self, df, freq="15min", horizon=None, lags=None, timezone="UTC",
+        lgb_params=None, cal_fraction=0.2, quantiles=None, *, input_mode="live", calendar=None, use_connection_ages=False,
+        statistics_resolution_minutes=15,
+    ):
+        super().__init__(df, freq, horizon, lags, timezone, lgb_params, input_mode=input_mode, calendar=calendar,
+                         use_connection_ages=use_connection_ages, statistics_resolution_minutes=statistics_resolution_minutes)
+        if not 0 < cal_fraction < 1:
+            raise ValueError("cal_fraction must be between 0 and 1")
         self.cal_fraction = cal_fraction
-        self.quantiles = quantiles if quantiles is not None else list(self.DEFAULT_QUANTILES)
+        self.quantiles = self.DEFAULT_QUANTILES.copy() if quantiles is None else list(quantiles)
+        self.error_quantiles_presence = None
+        self.error_quantiles_energy = None
 
-        # Populated by train → _calibrate
-        self.error_quantiles_presence: Optional[pd.DataFrame] = None
-        self.error_quantiles_energy: Optional[pd.DataFrame] = None
-
-    # ------------------------------------------------------------------ #
-    #  train  (override)
-    # ------------------------------------------------------------------ #
-    def train(
-        self,
-        df: Optional[pd.DataFrame] = None,
-        lgb_params: Optional[Dict[str, Any]] = None,
-        verbose: int = -1,
-    ) -> "ForecasterRegProb":
-        """Train on the training split, then calibrate on the held-out tail."""
+    def train(self, df=None, lgb_params=None, verbose=-1):
         params = {**self.lgb_params, **(lgb_params or {})}
         params.setdefault("verbosity", verbose)
-
-        X, Y_presence, Y_energy = self.format(df=df)
-
-        # Temporal split ---------------------------------------------------
-        n = len(X)
-        n_train = int(n * (1 - self.cal_fraction))
-
-        X_train, X_cal = X.iloc[:n_train], X.iloc[n_train:]
-        Y_pres_train, Y_pres_cal = Y_presence.iloc[:n_train], Y_presence.iloc[n_train:]
-        Y_ener_train, Y_ener_cal = Y_energy.iloc[:n_train], Y_energy.iloc[n_train:]
-
-        # Fit one model per step -------------------------------------------
-        self.models_presence = []
-        self.models_energy = []
-
-        for h in tqdm(range(self.horizon)):
-            model_p = lgb.LGBMRegressor(**params)
-            model_p.fit(X_train, Y_pres_train.iloc[:, h])
-            self.models_presence.append(model_p)
-
-            model_e = lgb.LGBMRegressor(**params)
-            model_e.fit(X_train, Y_ener_train.iloc[:, h])
-            self.models_energy.append(model_e)
-
-        self._is_trained = True
-
-        # Calibrate --------------------------------------------------------
-        self._calibrate(X_cal, Y_pres_cal, Y_ener_cal)
+        source = self.df if df is None else df
+        training = self.format(df=source, with_history=True)
+        p_quantiles, e_quantiles = self._backtest(source, *training, params)
+        self._fit(*training, params)
+        self.error_quantiles_presence = p_quantiles
+        self.error_quantiles_energy = e_quantiles
         return self
 
-    # ------------------------------------------------------------------ #
-    #  _calibrate
-    # ------------------------------------------------------------------ #
-    def _calibrate(
-        self,
-        X_cal: pd.DataFrame,
-        Y_presence_cal: pd.DataFrame,
-        Y_energy_cal: pd.DataFrame,
-    ) -> None:
-        """Collect signed residuals on the calibration set and compute
-        quantiles grouped by (hour-of-prediction, step-ahead)."""
+    def _backtest(self, source, X, presence, energy, history, params):
+        """Collect out-of-sample errors from consecutive, expanding-window fits."""
+        split = max(self.horizon + 1, int(len(X) * (1 - self.cal_fraction)))
+        if split >= len(X):
+            raise InsufficientHistoryError("Insufficient history for training and calibration")
 
-        hours = X_cal["hour"].values
-        X_feat = X_cal[self.feature_cols]
+        starts = pd.to_datetime(source["start_time"], utc=True)
+        ends = pd.to_datetime(source["end_time_connection"], utc=True)
+        folds = min(self.CALIBRATION_FOLDS, len(X) - split)
+        backtest = copy(self)
+        residuals = []
+        for block in np.array_split(np.arange(split, len(X)), folds):
+            # Leave a full horizon between origins so even the last training
+            # energy interval ends by the first issue in this block.
+            stop = block[0] - self.horizon
+            issue = X.index[block[0]]
+            active = starts[(starts < issue) & (ends.isna() | (ends > issue))]
+            try:
+                backtest._fit(
+                    X.iloc[:stop], presence.iloc[:stop], energy.iloc[:stop],
+                    history.loc[:issue], params, energy_until=None if active.empty else active.min(),
+                )
+            except InsufficientHistoryError:
+                continue
+            # Calendar lookups are censored at each issue, including within a block.
+            boundary = issue if self.input_mode == "calendar_only" else X.index[block[-1]]
+            p, e = backtest._predictions(X.iloc[block], history.loc[:boundary])
+            residuals.append((
+                block, presence.iloc[block].to_numpy() - p, energy.iloc[block].to_numpy() - e,
+            ))
 
-        rows_p: List[Dict[str, Any]] = []
-        rows_e: List[Dict[str, Any]] = []
+        if not residuals:
+            raise InsufficientHistoryError("No calibration block with known training labels")
+        indices, p_errors, e_errors = (np.concatenate(parts) for parts in zip(*residuals))
+        cal = X.iloc[indices]
+        return self._calibrate(cal, p_errors), self._calibrate(cal, e_errors)
 
-        for h in range(self.horizon):
-            preds_p = self.models_presence[h].predict(X_feat)
-            preds_e = self.models_energy[h].predict(X_feat)
+    def _calibrate(self, X, errors):
+        # Table indexed by local hour, zero-based lead, and quantile.
+        hours = X.index.hour.to_numpy()
+        fallback = np.quantile(errors, self.quantiles, axis=0).T
+        table = np.empty((24, self.horizon, len(self.quantiles)))
+        for hour in range(24):
+            group = errors[hours == hour]
+            table[hour] = np.quantile(group, self.quantiles, axis=0).T if len(group) else fallback
+        return table
 
-            errors_p = Y_presence_cal.iloc[:, h].values - preds_p
-            errors_e = Y_energy_cal.iloc[:, h].values - preds_e
-
-            step = h + 1
-            for i in range(len(X_cal)):
-                rows_p.append({"hour": int(hours[i]), "step": step, "error": errors_p[i]})
-                rows_e.append({"hour": int(hours[i]), "step": step, "error": errors_e[i]})
-
-        df_err_p = pd.DataFrame(rows_p)
-        df_err_e = pd.DataFrame(rows_e)
-
-        self.error_quantiles_presence = self._grouped_quantiles(df_err_p)
-        self.error_quantiles_energy = self._grouped_quantiles(df_err_e)
-
-    def _grouped_quantiles(self, df_err: pd.DataFrame) -> pd.DataFrame:
-        """Return a DataFrame indexed by ``(hour, step)`` with one column
-        per quantile level, containing the empirical quantile of the
-        calibration errors."""
-
-        q_labels = [f"q{q}" for q in self.quantiles]
-
-        def _qrow(grp: pd.DataFrame) -> pd.Series:
-            return pd.Series(
-                np.quantile(grp["error"].values, self.quantiles),
-                index=q_labels,
-            )
-
-        return df_err.groupby(["hour", "step"]).apply(_qrow)
-
-    # ------------------------------------------------------------------ #
-    #  predict_pdf
-    # ------------------------------------------------------------------ #
-    def predict_pdf(self, X: pd.DataFrame) -> pd.DataFrame:
-        """Produce probabilistic (quantile) forecasts for every row in *X*.
-
-        For each (origin, step-ahead) pair the point prediction from
-        ``predict()`` is augmented with calibrated prediction quantiles
-        derived from the conformal calibration table.
-
-        Parameters
-        ----------
-        X : pd.DataFrame
-            Feature matrix (same columns as ``format()`` output).
-
-        Returns
-        -------
-        pd.DataFrame
-            Long-format table with columns:
-            ``origin, time, step, hour, presence, energy_consumed,
-            presence_q<level>, ..., energy_q<level>, ...``
-        """
-        if not self._is_trained:
-            raise RuntimeError("Call train() before predict_pdf().")
-        if self.error_quantiles_presence is None:
-            raise RuntimeError("Model not calibrated – call train() first.")
-
+    def predict_pdf(self, X: pd.DataFrame, *, history=None) -> pd.DataFrame:
         if isinstance(X, pd.Series):
             X = X.to_frame().T
-
-        X_feat = X[self.feature_cols]
-        freq_td = pd.Timedelta(self.freq)
-
-        records: List[Dict[str, Any]] = []
-
-        for i, origin in enumerate(X.index):
-            hour = int(X.iloc[i]["hour"])
-            for h in range(self.horizon):
-                step = h + 1
-                pred_p = self.models_presence[h].predict(X_feat.iloc[[i]])[0]
-                pred_e = self.models_energy[h].predict(X_feat.iloc[[i]])[0]
-
-                row: Dict[str, Any] = {
-                    "origin": origin,
-                    "time": origin + step * freq_td,
-                    "step": step,
-                    "hour": hour,
-                    "presence": pred_p,
-                    "energy_consumed": pred_e,
-                }
-
-                # Look up error quantiles for this (hour, step) pair
-                eq_p = self._lookup_error_quantiles(
-                    self.error_quantiles_presence, hour, step
-                )
-                eq_e = self._lookup_error_quantiles(
-                    self.error_quantiles_energy, hour, step
-                )
-
-                for j, q in enumerate(self.quantiles):
-                    row[f"presence_q{q}"] = pred_p + eq_p[j]
-                    row[f"energy_q{q}"] = pred_e + eq_e[j]
-
-                records.append(row)
-
-        return pd.DataFrame.from_records(records)
-
-    # ------------------------------------------------------------------ #
-    #  helpers
-    # ------------------------------------------------------------------ #
-    def _lookup_error_quantiles(
-        self,
-        eq_table: pd.DataFrame,
-        hour: int,
-        step: int,
-    ) -> np.ndarray:
-        """Retrieve quantile vector for *(hour, step)* with graceful fallback."""
-        if (hour, step) in eq_table.index:
-            return eq_table.loc[(hour, step)].values
-
-        # Fallback: marginal over all hours for this step
-        step_mask = eq_table.index.get_level_values("step") == step
-        if step_mask.any():
-            return eq_table.loc[step_mask].mean(axis=0).values
-
-        # Last resort: global marginal
-        return eq_table.mean(axis=0).values
+        result = self.predict(X, history=history)
+        result["step"] = np.tile(np.arange(1, self.horizon + 1), len(X))
+        result["hour"] = result.origin.dt.hour
+        indices = (result.hour.to_numpy(), result.step.to_numpy() - 1)
+        for target, prefix, calibration in (
+            ("presence", "presence", self.error_quantiles_presence),
+            ("energy_consumed", "energy", self.error_quantiles_energy),
+        ):
+            if calibration is None:
+                raise RuntimeError("Model not calibrated. Call train() first.")
+            bounds = result[target].to_numpy()[:, None] + calibration[indices]
+            for j, q in enumerate(self.quantiles):
+                result[f"{prefix}_q{q}"] = bounds[:, j]
+        return result

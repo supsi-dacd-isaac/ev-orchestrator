@@ -16,6 +16,7 @@ from app.schemas.database import (
     GridLoadForecastedCreate, GridLoadForecastedUpdate, GridLoadForecastedRead,
     ForecastJobCreate, ForecastJobUpdate, ForecastJobRead,
 )
+from app.services.ev_forecast.api_configuration import check_job
 from app.services.common.auth import TokenData, get_current_user, hash_password
 from app.services.common.secrets import SecretsConfigError, SecretDecryptError
 from app.services.common.pilot_secrets import (
@@ -1077,6 +1078,7 @@ def create_forecast_job(payload: ForecastJobCreate, current_user: TokenData = De
         pilot = db.query(Pilot).filter(Pilot.id == payload.id_pilot).first()
         if not pilot:
             raise HTTPException(status_code=404, detail="Pilot not found")
+        check_job(db, payload.id_pilot, payload.kind, payload.options, payload.timezone, payload.freq, payload.horizon)
         obj = ForecastJobDB(
             id=uuid4(),
             job_id=payload.job_id,
@@ -1092,6 +1094,7 @@ def create_forecast_job(payload: ForecastJobCreate, current_user: TokenData = De
             sim_dt_hours=payload.sim_dt_hours,
             sim_power_kw=payload.sim_power_kw,
             cal_fraction=payload.cal_fraction,
+            options=payload.options,
             lags=payload.lags,
         )
         db.add(obj)
@@ -1139,6 +1142,8 @@ def c(
             raise HTTPException(status_code=404, detail="Forecast job not found")
         data = payload.dict(exclude_unset=True)
         data.pop('updated_at', None)
+        get = lambda k: data.get(k, getattr(obj, k))
+        check_job(db, obj.id_pilot, get("kind"), get("options"), get("timezone"), get("freq"), get("horizon"))
         # If renaming job_id, check uniqueness
         if 'job_id' in data and data['job_id'] != obj.job_id:
             conflict = db.query(ForecastJobDB).filter(ForecastJobDB.job_id == data['job_id']).first()

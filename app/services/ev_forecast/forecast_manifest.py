@@ -7,7 +7,7 @@ from uuid import UUID
 
 import yaml
 
-ForecastKind = Literal["reg", "reg_prob", "sim"]
+ForecastKind = Literal["reg", "reg_prob", "sim", "timestral"]
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,7 @@ class ForecastJob:
     # None => ForecasterReg uses horizon = int(24h / freq) (e.g. 96 for 15min)
     horizon: Optional[int] = None
     lags: Optional[list[int]] = None
+    options: dict | None = None
 
 
 def forecast_artifacts_dir() -> Path:
@@ -59,8 +60,8 @@ def _jobs_from_db() -> list[ForecastJob]:
             jobs: list[ForecastJob] = []
             for row in rows:
                 kind = str(row.kind).lower()
-                if kind not in ("reg", "reg_prob", "sim"):
-                    kind = "reg"
+                if kind not in ("reg", "reg_prob", "sim", "timestral"):
+                    continue
                 jobs.append(
                     ForecastJob(
                         id=row.job_id,
@@ -75,6 +76,7 @@ def _jobs_from_db() -> list[ForecastJob]:
                         freq=row.freq,
                         timezone=row.timezone,
                         cal_fraction=row.cal_fraction,
+                        options=row.options,
                         horizon=row.horizon,
                         lags=([int(x) for x in row.lags] if isinstance(row.lags, list) else None),
                     )
@@ -98,8 +100,8 @@ def _jobs_from_yaml() -> list[ForecastJob]:
     jobs: list[ForecastJob] = []
     for item in raw.get("jobs") or []:
         kind = str(item.get("kind", "reg")).lower()
-        if kind not in ("reg", "reg_prob", "sim"):
-            kind = "reg"
+        if kind not in ("reg", "reg_prob", "sim", "timestral"):
+            raise ValueError(f"Invalid forecast kind {kind}")
         jobs.append(
             ForecastJob(
                 id=str(item["id"]),
@@ -108,6 +110,7 @@ def _jobs_from_yaml() -> list[ForecastJob]:
                 predict_periodicity_minutes=int(item.get("predict_periodicity_minutes", 60)),
                 artifact_path=str(item["artifact_path"]),
                 kind=kind,  # type: ignore[arg-type]
+                options=item.get("options"),
                 sim_steps=int(item.get("sim_steps", 24)),
                 sim_dt_hours=float(item.get("sim_dt_hours", 1.0)),
                 sim_power_kw=float(item.get("sim_power_kw", 11.0)),

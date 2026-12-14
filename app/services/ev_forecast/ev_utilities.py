@@ -13,51 +13,26 @@ def station_capacities_by_sweepline(
     df: pd.DataFrame,
     start_col: str = 'start_time',
     end_col: str = 'end_time_connection',
-    freq: str = '5min',   # choose '1min' for finest, '15min' / 'H' for coarser
+    freq: Optional[str] = None,
 ) -> dict:
+    """Maximum concurrent connections, using exact [start, end) times by default.
+
+    Optional grid rounding is only for callers requesting binned overlaps.
+    Sessions that hand off within a bin do not imply extra physical plugs.
     """
-    Capacity per station = max observed concurrent sessions using a sweep-line
-    at resolution `freq`. Works even if time columns are strings.
-    """
-    # 1) Coerce to datetimes (handles strings); keep timezone if present
-    g = df.copy()
-    g[start_col] = pd.to_datetime(g[start_col], errors='coerce', utc=True)
-    g[end_col]   = pd.to_datetime(g[end_col],   errors='coerce', utc=True)
+    starts = pd.to_datetime(df[start_col], errors="coerce", utc=True)
+    ends = pd.to_datetime(df[end_col], errors="coerce", utc=True)
+    valid = starts < ends
+    if freq is not None:
+        starts, ends = starts.dt.floor(freq), ends.dt.ceil(freq)
+    station = df.loc[valid, "station_id"]
+    events = pd.concat([
+        pd.DataFrame({"station": station, "time": starts[valid], "change": 1}),
+        pd.DataFrame({"station": station, "time": ends[valid], "change": -1}),
+    ])
+    changes = events.groupby(["station", "time"])["change"].sum()
+    return changes.groupby(level=0).cumsum().groupby(level=0).max().to_dict()
 
-    # drop rows we couldn't parse
-    g = g.dropna(subset=[start_col, end_col])
-
-    # ensure start <= end; if equal, bump end by one freq so it counts as 1 slot
-    bad = g[end_col] < g[start_col]
-    if bad.any():
-        # swap or drop — here we drop clearly bad spans
-        g = g.loc[~bad]
-    equal = g[end_col] == g[start_col]
-    if equal.any():
-        g.loc[equal, end_col] = g.loc[equal, end_col] + pd.Timedelta(freq)
-
-    # 2) Floor/ceil to grid
-    g['start_floor'] = g[start_col].dt.floor(freq)
-    g['end_ceil']    = g[end_col].dt.ceil(freq)
-
-    # 3) Build +1/-1 events per station and take cumulative max
-    capacities = {}
-    for station, s in g.groupby('station_id', sort=False):
-        # count starts and ends on the grid
-        starts = s['start_floor'].value_counts()
-        ends   = s['end_ceil'].value_counts() * -1
-
-        events = pd.concat([starts, ends]).groupby(level=0).sum().sort_index()
-
-        # make continuous index to cover gaps (optional but safer for cumsum)
-        if not events.empty:
-            full_idx = pd.date_range(events.index.min(), events.index.max(), freq=freq, inclusive='both')
-            events = events.reindex(full_idx, fill_value=0)
-
-        concurrency = events.cumsum()
-        capacities[station] = int(concurrency.max()) if not concurrency.empty else 0
-
-    return capacities
 
 def generate_ev_timeseries_by_station(
     df: pd.DataFrame,
@@ -243,49 +218,57 @@ def generate_ev_timeseries(
     
     return result
 
-def build_station_connection_dists(df: pd.DataFrame, tz: str = "Europe/Zurich") -> dict[str, pd.DataFrame]:
+RECENCY_HALF_LIFE = pd.Timedelta(days=90)
+
+
+def build_station_connection_dists(
+    df: pd.DataFrame, tz: str = "Europe/Zurich", min_days: int = 8,
+    statistics_resolution_minutes: int = 15,
+) -> dict[str, dict[tuple[int, bool], tuple[np.ndarray, np.ndarray]]]:
+    """Historical arrival profiles by station and local weekday.
+
+    Keep silent days from each station's first start to the end of observation.
+    A short weekday history borrows days of the same type, never weekdays
+    for a weekend. Each row is a whole day so its slots can be sampled jointly.
+    Return the profiles and the cumulative probabilities for each day type.
     """
-    Returns a dict: {station_id -> DataFrame}
-      - index: dates (one row per day with at least one record for that station)
-      - columns: 0..23 (ALWAYS 24 columns)
-      - values: number of session starts at that station on that date-hour (zeros where absent)
-    """
-    s = df.copy()
-    s["start_time"] = pd.to_datetime(s["start_time"], errors="coerce", utc=True)
-    s = s.dropna(subset=["start_time", "station_id"])
-    s["local_dt"] = s["start_time"].dt.tz_convert(tz)
-    s["date"] = s["local_dt"].dt.date
-    s["hour"] = s["local_dt"].dt.hour
-
-    # Count starts per (station, date, hour)
-    grp = s.groupby(["station_id", "date", "hour"]).size().rename("starts")
-
-    out: dict[str, pd.DataFrame] = {}
-    for sid, sub in grp.groupby(level=0):
-        # pivot -> rows: date, cols: hour
-        pivot = (
-            sub.droplevel(0)
-               .unstack("hour")                 # some hours may be missing
-               .reindex(columns=range(24))      # ensure 0..23 present
-               .fillna(0)                       # <- crucial before astype
-        )
-        # make sure integer dtype; handle empty/edge cases safely
-        if not pivot.empty:
-            pivot = pivot.astype("int64", copy=False)
-        else:
-            pivot = pd.DataFrame(index=pd.Index([], name="date"),
-                                 columns=range(24), dtype="int64")
-        # enforce column order
-        pivot = pivot.loc[:, list(range(24))]
-        out[str(sid)] = pivot
-
-    # Optional: ensure all seen stations appear (even those with zero rows)
-    for sid in s["station_id"].astype(str).unique():
-        if sid not in out:
-            out[sid] = pd.DataFrame(index=pd.Index([], name="date"),
-                                    columns=range(24), dtype="int64")
-
-    return out
+    from .input_modes import statistics_minutes
+    width = statistics_minutes(statistics_resolution_minutes)
+    starts = pd.to_datetime(df["start_time"], utc=True, errors="coerce").dt.tz_convert(tz)
+    ends = pd.to_datetime(df["end_time_connection"], utc=True, errors="coerce").dt.tz_convert(tz)
+    local = starts.dt.tz_localize(None)
+    if not local.notna().any():
+        return {}
+    # A session ending at midnight gives no exposure on the following date.
+    final_instant = ends.max() - pd.Timedelta(nanoseconds=1)
+    last = max(local.max(), final_instant.tz_localize(None)).normalize()
+    events = pd.DataFrame({
+        "station": df["station_id"], "day": local.dt.normalize(),
+        "slot": (local.dt.hour * 60 + local.dt.minute) // width,
+    }).dropna()
+    result = {}
+    for station, group in events.groupby("station"):
+        days = pd.date_range(group.day.min(), last, freq="D")
+        counts = group.groupby(["day", "slot"]).size().unstack(fill_value=0)
+        profiles = counts.reindex(index=days, columns=range(1440 // width), fill_value=0).to_numpy(dtype=np.int32)
+        pools = {}
+        noon = (days + pd.Timedelta(hours=12)).tz_localize(tz)
+        summer = np.array([bool(t.dst()) for t in noon])
+        weights = np.exp2(-np.asarray((last - days) / RECENCY_HALF_LIFE))
+        for weekday in range(7):
+            mask = days.dayofweek == weekday
+            if mask.sum() < min_days:
+                mask = (days.dayofweek >= 5) == (weekday >= 5)
+            for dst in (False, True):
+                same_clock = mask & (summer == dst)
+                chosen = same_clock if same_clock.sum() >= min_days else mask
+                if chosen.any():
+                    cdf = weights[chosen].cumsum()
+                    pools[weekday, dst] = profiles[chosen], cdf / cdf[-1]
+                else:
+                    pools[weekday, dst] = np.zeros((1, 1440 // width), dtype=np.int32), np.ones(1)
+        result[str(station)] = pools
+    return result
 
 if __name__ == '__main__':
     import matplotlib.pyplot as plt

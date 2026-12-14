@@ -2,7 +2,7 @@ from typing import Optional
 import datetime
 import uuid
 
-from sqlalchemy import Boolean, DateTime, Double, ForeignKeyConstraint, Integer, JSON, PrimaryKeyConstraint, String, Text, UniqueConstraint, Uuid, text
+from sqlalchemy import Boolean, DateTime, Double, ForeignKeyConstraint, Integer, JSON, LargeBinary, PrimaryKeyConstraint, String, Text, UniqueConstraint, Uuid, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -248,11 +248,24 @@ class EvPilotForecastTimeseries(Base):
     origin_time: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     forecast_time: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     presence: Mapped[float] = mapped_column(Double(53), nullable=False)
-    energy_kwh: Mapped[float] = mapped_column(Double(53), nullable=False)
+    energy_kwh: Mapped[Optional[float]] = mapped_column(Double(53), nullable=True)
+    forecast_context: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     artifact_name: Mapped[str] = mapped_column(String, nullable=False)
     quantiles_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
     pilot: Mapped[Optional['Pilot']] = relationship('Pilot', back_populates='ev_pilot_forecast_timeseries')
+
+
+class ForecastHistorySnapshot(Base):
+    """Immutable pilot export shared by API and forecast workers."""
+    __tablename__ = "forecast_history_snapshots"
+    __table_args__ = (ForeignKeyConstraint(["id_pilot"], ["pilot.id"], ondelete="CASCADE"),)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    id_pilot: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    data_through: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sessions: Mapped[int] = mapped_column(Integer, nullable=False)
+    payload: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
 
 
 class ForecastJobDB(Base):
@@ -283,6 +296,7 @@ class ForecastJobDB(Base):
     sim_dt_hours: Mapped[float] = mapped_column(Double(53), nullable=False, server_default=text('1.0'))
     sim_power_kw: Mapped[float] = mapped_column(Double(53), nullable=False, server_default=text('11.0'))
     cal_fraction: Mapped[float] = mapped_column(Double(53), nullable=False, server_default=text('0.2'))
+    options: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     lags: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text('now()'))
 

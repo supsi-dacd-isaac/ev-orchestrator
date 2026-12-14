@@ -428,7 +428,8 @@ CREATE TABLE public.ev_pilot_forecast_timeseries (
     origin_time timestamp with time zone NOT NULL,
     forecast_time timestamp with time zone NOT NULL,
     presence double precision NOT NULL,
-    energy_kwh double precision NOT NULL,
+    energy_kwh double precision,
+    forecast_context json,
     artifact_name character varying NOT NULL,
     quantiles_json jsonb
 );
@@ -479,7 +480,18 @@ CREATE TABLE public.forecast_jobs (
     sim_power_kw double precision DEFAULT 11.0 NOT NULL,
     cal_fraction double precision DEFAULT 0.2 NOT NULL,
     lags json,
+    options json,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+CREATE TABLE public.forecast_history_snapshots (
+    id uuid PRIMARY KEY,
+    id_pilot uuid NOT NULL REFERENCES public.pilot(id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL,
+    data_through timestamptz NOT NULL,
+    sessions integer NOT NULL,
+    payload bytea NOT NULL
 );
 
 

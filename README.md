@@ -404,7 +404,46 @@ PATCH /forecaster/pilot/{pilot_id}/forecast_job
 { "enabled": true, "kind": "sim" }
 ```
 
-Kinds include `sim`, `reg`, and `reg_prob`. Results: `GET /forecaster/pilot/{pilot_id}/total_energy` and `…/total_occupancy`.
+Kinds include `sim`, `reg`, `reg_prob` and optional CPU `timestral`. See [pilot presence forecasts](docs/pilot-presence-forecasts.md) for live and calendar-only inputs, immutable exports, holiday calendars, quantiles, feed freshness and installation. Results: `GET /forecaster/pilot/{pilot_id}/total_energy` and `…/total_occupancy`.
+
+Set the job timezone to the site's local timezone. With 15-minute resolution and 96 steps,
+`sim` labels its outputs from the current quarter-hour through +23 h 45 min.
+It samples one historical day per station and local date, keeping the 96 arrival
+counts together, including days with zero starts. Each station's observed period
+starts at its first connection. The simulator matches the local weekday and, when
+there are at least eight matching dates, daylight saving time. With fewer than
+eight observations for a weekday it pools weekdays or weekends separately.
+It draws duration and energy together by weekday and quarter-hour, widening the
+pool by day type and time of day when fewer than four pairs are available.
+Plug capacity is estimated from exact connection intervals.
+Both regression modes start at +15 min and end at +24 h.
+They use the latest grid boundary even during idle periods. Open connections contribute
+to presence, and session energy enters the input history only after disconnection.
+
+Each regression job fits two LightGBM models, one for occupancy and one for energy.
+The lead, local target calendar and daylight saving flag are input features.
+For the same local time as the target, the model uses presence one day and one
+week earlier and the mean and median over the last 5 and 20 available weekdays.
+The worker reads 30 days of history for these profiles. Only readings available
+by the issue time are eligible. Missing clock slots remain missing. On a repeated
+hour the first reading is used. Both the simulator's day sampling and the regression
+training weights have a 90-day half-life. For large histories,
+training spreads a reproducible sample of leads across every origin to limit memory use.
+Inference evaluates every lead. `reg_prob` backtests up to five consecutive blocks
+over the last `cal_fraction` of eligible issue times (default 20%). Each fit uses
+an expanding history with a full horizon gap and excludes energy labels from
+sessions still open at the start of the block. It stores signed residual quantiles
+by local issue hour and lead, then refits both point models on the same full
+history as `reg`. Both use deterministic CPU training by default. The worker
+retrains incompatible artifacts on the next run. Keep a separate artifact path per job.
+
+Before saving a regression forecast, the worker bounds every presence estimate
+and quantile between zero and the pilot's current number of simultaneous charging
+places. Set each charger's `plugs` to that number, including for multi-outlet units.
+A legacy connector label such as `Type2` counts as one place. A charger with no
+recent sessions still contributes its registered capacity. Energy estimates and
+quantiles have a zero floor in kWh. Quantiles retain their fractional values.
+These bounds apply after calibration and do not require retraining.
 
 ## Charging session
 

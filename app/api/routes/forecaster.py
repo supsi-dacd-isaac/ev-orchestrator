@@ -1,11 +1,14 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 from sqlalchemy import func
 
+from app.services.ev_forecast.api_configuration import check_job
+from app.services.ev_forecast.snapshots import make_snapshot
+from app.services.ev_forecast.input_modes import ForecastOptions, KINDS
 from app.db.session import SessionLocal
 from app.models import EvForecastStats, EvPilotForecastTimeseries, Pilot, ForecastJobDB
 from app.schemas.database import EvForecastStatsRead, ForecastJobRead
@@ -44,12 +47,15 @@ class TotalOccupancyForecast(BaseModel):
     pilot_name: str
     timestamp: datetime
     occupancy: float
+    quantiles: dict[str, float] | None = None
+    origin_time: datetime | None = None
+    forecast_context: dict | None = None
 
 class TotalEnergyForecast(BaseModel):
     pilot_id: UUID
     pilot_name: str
     timestamp: datetime
-    energy_kWh: float
+    energy_kWh: float | None
 
 
 def _latest_per_hour(db, charger_id) -> dict[int, EvForecastStats]:
@@ -218,6 +224,9 @@ def forecast_total_occupancy(
                 pilot_name=pilot.name,
                 timestamp=to_response_tz(r.forecast_time, effective_tz),
                 occupancy=r.presence,
+                quantiles={k.removeprefix("presence_q"): v for k, v in (r.quantiles_json or {}).items()
+                           if k.startswith("presence_q")} or None,
+                origin_time=to_response_tz(r.origin_time, effective_tz), forecast_context=r.forecast_context,
             )
             for r in rows
         ]
@@ -251,10 +260,50 @@ def forecast_total_energy(
         db.close()
 
 
-_VALID_KINDS = {"reg", "reg_prob", "sim"}
+class ExportRequest(BaseModel):
+    data_through: AwareDatetime | None = None
+
+
+@router.post("/pilot/{pilot_id}/snapshots", status_code=201)
+def create_history_snapshot(pilot_id: UUID, payload: ExportRequest, current_user: TokenData = Depends(get_current_user)):
+    """Freeze completed sessions from the latest operator export for calendar-only forecasting."""
+    with SessionLocal() as db:
+        ensure_pilot_access(db, current_user, pilot_id, allow_guest=False, require_user_ownership=True)
+        try:
+            row = make_snapshot(db, pilot_id, payload.data_through or datetime.now(timezone.utc))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"snapshot_id": row.id, "data_through": row.data_through, "available_from": row.created_at,
+                "sessions": row.sessions}
+
+
+class FeedWatermark(BaseModel):
+    valid_at: AwareDatetime
+
+
+@router.post("/pilot/{pilot_id}/forecast_feed")
+def report_feed_watermark(pilot_id: UUID, payload: FeedWatermark, current_user: TokenData = Depends(get_current_user)):
+    """Confirm the feed is complete through valid_at, including periods with no connections."""
+    with SessionLocal() as db:
+        ensure_pilot_access(db, current_user, pilot_id, allow_guest=False, require_user_ownership=True)
+        job = db.query(ForecastJobDB).filter(ForecastJobDB.id_pilot == pilot_id).with_for_update().first()
+        if not job:
+            raise HTTPException(status_code=404, detail="No forecast job found for this pilot")
+        current = (job.options or {}).get("live_valid_at")
+        if payload.valid_at > datetime.now(timezone.utc) or (current and payload.valid_at < datetime.fromisoformat(current)):
+            raise HTTPException(status_code=422, detail="Watermark must advance monotonically through observed time")
+        job.options = {**(job.options or {}), "live_valid_at": payload.valid_at.isoformat()}
+        db.commit()
+        return {"valid_at": payload.valid_at}
+
 
 
 class ForecastJobConfigure(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    options: ForecastOptions | None = None
+    freq: str | None = None
+    horizon: int | None = None
+    timezone: str | None = None
     enabled: Optional[bool] = None
     kind: Optional[str] = None
 
@@ -265,16 +314,25 @@ def configure_pilot_forecast_job(
     payload: ForecastJobConfigure,
     current_user: TokenData = Depends(get_current_user),
 ):
-    """Enable/disable or change the kind of the forecast job for a pilot.
+    """Configure the pilot forecast. Supplying options replaces the whole options object.
+
+    For sim, reg and reg_prob, options.statistics_resolution_minutes sets the
+    historical profile width (15, 30, 60 or 120). Output timing is independent.
     Accessible by admin and the pilot owner."""
-    if payload.kind is not None and payload.kind not in _VALID_KINDS:
-        raise HTTPException(status_code=422, detail=f"kind must be one of: {', '.join(sorted(_VALID_KINDS))}")
+    if payload.kind is not None and payload.kind not in KINDS:
+        raise HTTPException(status_code=422, detail=f"kind must be one of: {', '.join(sorted(KINDS))}")
     db = SessionLocal()
     try:
         ensure_pilot_access(db, current_user, pilot_id, allow_guest=False, require_user_ownership=True)
         job = db.query(ForecastJobDB).filter(ForecastJobDB.id_pilot == pilot_id).first()
         if not job:
             raise HTTPException(status_code=404, detail="No forecast job found for this pilot")
+        changes = payload.model_dump(mode="json", exclude_unset=True)
+        merged = {k: changes.get(k, getattr(job, k)) for k in ("kind", "options", "timezone", "freq", "horizon")}
+        check_job(db, pilot_id, merged["kind"], merged["options"], merged["timezone"], merged["freq"], merged["horizon"])
+        for k in ("options", "timezone", "freq", "horizon"):
+            if k in changes:
+                setattr(job, k, changes[k])
         if payload.enabled is not None:
             job.enabled = payload.enabled
         if payload.kind is not None:

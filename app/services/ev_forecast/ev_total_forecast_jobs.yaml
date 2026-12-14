@@ -10,12 +10,17 @@
 #   reg_prob — ForecasterRegProb (uses predict_pdf; quantiles stored in quantiles_json)
 #   sim      — ForecasterSim (simulation; uses sim_steps, sim_dt_hours, sim_power_kw)
 #
-# Regression resolution: ``freq`` is passed into ForecasterReg on train (and probe). Default
-# horizon is int(24h / freq) — e.g. freq "15min" => 96 steps for the next day. Override with
-# ``horizon: 96`` explicitly if you want. After changing freq/horizon, delete the old pickle
-# or use a new artifact_path so training matches inference.
+# The default regression horizon is int(24h / freq), so "15min" gives 96 steps.
+# Each reg or reg_prob job trains one model per target, with lead time as a feature.
+# Calendar profiles use local time. Regressions read 30 days of observations.
+# Sim samples quarter-hour profiles, including days without arrivals.
+# The worker retrains incompatible pickles when the job configuration changes.
+# Use a distinct artifact_path per job. Set timezone to the site's local timezone.
 #
 # Optional: ``lags: [1, 2, 96]`` — custom lag list; omit to use ForecasterReg default (horizon).
+# Local training profiles for sim, reg and reg_prob: 15 (default), 30, 60 or 120 minutes.
+#   options: {statistics_resolution_minutes: 60}
+# This does not change the output step, horizon or job schedule.
 
 jobs:
   - id: example_pilot_forecast
