@@ -70,4 +70,4 @@ Example of activating a first candidate with an automatic 15-minute interval. Re
 }
 ```
 
-Set `schedule.enabled` to false for on-demand use alone. Activation does not trigger an immediate issue. The scheduler refreshes the job registry every minute. The issue interval and the step between predicted values are independent.
+Set `schedule.enabled` to false for on-demand use alone. Activation does not trigger an immediate issue. The scheduler reads the registry every minute and preserves the next due time of unchanged jobs. For a new 15-minute timer, allow up to a minute for registration and then one interval for the first automatic forecast. Use an empty on-demand POST if you need a curve immediately. This leaves the timer unchanged. Whole-hour intervals that divide the UTC day run at the corresponding UTC clock boundaries. The issue interval and the step between predicted values are independent.
