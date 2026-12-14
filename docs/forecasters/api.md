@@ -39,8 +39,31 @@ All paths below are relative to `/forecaster/pilot/{pilot_id}/management`. Each 
 | GET | `/operations/{id}/series/{index}` | A ready evaluation issue by zero-based index. Each point includes timestamp, actual, forecast, low, high and quantiles. |
 | POST | `/published` | `{"run_at":"<exact time from issues>"}` returns an operational curve and reconstructed actuals. Future actuals are null. |
 | POST | `/activate` | `{"version_id":"<ready training UUID>","expected_active":null}` for a first switch. Supply the current ID on subsequent changes. A null target restores original model settings. Optionally set the schedule in the same transaction as described in [activation](training.md). |
+| DELETE | `/versions/{version_id}` | Permanently remove an inactive training version and its local files. Use the training UUID. [Deletion example and safeguards](#delete-an-inactive-version). |
 
-HTTP 403 indicates insufficient rights, 404 an unknown operation, issue or index, 409 a configuration conflict and 422 invalid input. A 202 response can still lead to a failed operation. The overview lists up to 100 recent operations plus the active fit, 100 snapshots and 96 issue times. Keep operation IDs for older results.
+HTTP 403 indicates insufficient rights, 404 an unknown operation, issue or index, 409 a configuration conflict and 422 invalid input. A 202 response can still lead to a failed operation. The overview lists up to 100 recent operations plus older ready versions and incomplete deletions, 100 snapshots and 96 issue times. Keep operation IDs for older results.
+
+### Delete an inactive version
+
+In the cockpit, open **Forecast job → Overview → Other forecasters**. Click **Delete**, check the name and short ID, then choose **Confirm deletion**. To remove the active model, first activate a replacement. Turning off automatic forecasts keeps the model active for on-demand requests.
+
+For an administrator integration, check that `GET management` returns `version_deletion: true`. List inactive candidates and review their full IDs before making a request.
+
+```sh
+api "$M" | jq '.active_version_id as $active | .operations[]
+  | select(.kind == "train" and .status == "ready" and .id != $active)
+  | {id, label: .config.label, model: .config.job.kind, created_at}'
+```
+
+Set `VERSION` to the reviewed training UUID. This request has no body and takes effect immediately.
+
+```sh
+api -X DELETE "$M/versions/${VERSION:?Set the inactive training UUID first}"
+```
+
+HTTP 200 returns `{"deleted_version_id":"<UUID>"}`. The service removes the training record and its private model files, including any calendar fallback. Shared Timestral weights, session history, snapshots, published forecasts, on-demand results and completed backtests remain available. The pilot job, active version and schedule are unchanged. Deleting the whole job via `/db/forecast_jobs` is a separate operation.
+
+The API checks the pilot and job again under lock. An active version, unfinished training or a queued or running backtest for that version returns 409. Unknown IDs, deleted versions and backtest IDs return 404. On a storage error (503), check the [shared volume](deployment.md), refresh the overview and retry the same deletion. A version marked `deleting` cannot be activated or evaluated again.
 
 ## Live session writes
 

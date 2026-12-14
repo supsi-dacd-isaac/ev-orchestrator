@@ -32,6 +32,7 @@ services:
     env_file:
       - .env.local
     environment:
+      FORECASTERS_ARTIFACTS_DIR: /app/app/services/ev_forecast/artifacts
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/0
       DATABASE_URL: postgresql://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:?POSTGRES_DB is required}
@@ -39,6 +40,7 @@ services:
       - "8000:8000"
     volumes:
       - ./models:/app/models:rw
+      - ./app/services/ev_forecast/artifacts:/app/app/services/ev_forecast/artifacts
     depends_on:
       - db
 

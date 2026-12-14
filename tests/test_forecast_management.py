@@ -1,27 +1,28 @@
 from dataclasses import replace
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from uuid import uuid4, UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from test_forecast_input_modes import isolated_db as isolated_db
 
 from app.api.routes import forecast_management as routes
 from app.api.routes import forecaster, on_demand
 from app.celery_apps.worker import celery_app
 from app.models import (
-    Owners,
-    Pilot,
     Chargers,
+    ChargingSessions,
+    EvPilotForecastTimeseries,
     ForecastJobDB,
     ForecastOperation,
-    EvPilotForecastTimeseries,
-    ChargingSessions,
+    Owners,
+    Pilot,
 )
-from app.services.common.auth import get_current_user, TokenData
-from app.services.ev_forecast import management as mg, celery_pipeline as pipeline
-from test_forecast_input_modes import isolated_db as isolated_db
+from app.services.common.auth import TokenData, get_current_user
+from app.services.ev_forecast import celery_pipeline as pipeline
+from app.services.ev_forecast import management as mg
 
 
 def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
@@ -159,7 +160,11 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
         ).status_code
         == 422
     )
-    bt = finish(post("/backtest", test))
+    versions = root + "/versions/"
+    pending_test = post("/backtest", test)
+    assert client.delete(versions + v["id"]).status_code == 409
+    bt = finish(pending_test)
+    assert client.delete(versions + bt["id"]).status_code == 404
     assert bt["summary"]["metrics"]["all"]["n"] == 288
     assert len(client.get(root + "/operations/" + bt["id"] + "/series/2").json()) == 96
     assert not client.get(root).json()["issues"]
@@ -168,6 +173,7 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
         return post("/activate", {"version_id": version, "expected_active": previous})
 
     assert not switch(v["id"], None)["enabled"]
+    assert client.delete(versions + v["id"]).status_code == 409
     assert (
         client.post(
             root + "/activate", json={"version_id": v["id"], "expected_active": None}
@@ -196,6 +202,7 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
         )
     )
     curve = finish(post("/backtest", {**test, "version_id": reg["id"]}))
+    curve_id = curve["id"]
     assert curve["summary"]["metrics"]["all"]["pinball"] >= 0
     assert switch(reg["id"], v["id"])["enabled"]
     with factory() as db:
@@ -372,6 +379,7 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
         },
     )
     assert on["enabled"] and on["predict_periodicity_minutes"] == 5
+    assert client.delete(versions + fallback["id"]).status_code == 409
     fallback_result = client.post(endpoint, json=wanted)
     assert fallback_result.status_code == 200, fallback_result.text
     assert (
@@ -385,6 +393,88 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
     )
     assert switch(None, fallback["id"])["model"] == "sim"
     assert client.get(root).json()["enabled"]
+
+    # Remove both artifacts of a former live version without touching shared data.
+    stored = tmp_path / "versions" / str(pilot)
+    fallback_dir = stored / fallback["id"]
+    assert {p.name for p in fallback_dir.iterdir()} == {
+        "sim-live.pkl",
+        "sim-calendar.pkl",
+    }
+    with monkeypatch.context() as failure:
+
+        def unavailable(*args, **kwargs):
+            raise PermissionError("read-only volume")
+
+        failure.setattr(mg.shutil, "rmtree", unavailable)
+        assert client.delete(versions + fallback["id"]).status_code == 503
+        assert (
+            client.get(root + "/operations/" + fallback["id"]).json()["status"]
+            == "deleting"
+        )
+        assert (
+            client.post(
+                root + "/activate",
+                json={"version_id": fallback["id"], "expected_active": None},
+            ).status_code
+            == 409
+        )
+    assert client.delete(versions + fallback["id"]).status_code == 200
+    assert not fallback_dir.exists()
+    assert client.delete(versions + fallback["id"]).status_code == 404
+    assert switch(v["id"], None)["enabled"]
+    before = client.get(root).json()
+    assert before["version_deletion"]
+    other_versions = versions.replace(str(pilot), str(other))
+    with factory() as db:
+        db.add(
+            ForecastJobDB(
+                id=uuid4(),
+                id_pilot=other,
+                job_id="other",
+                enabled=False,
+                kind="sim",
+                artifact_path="other.pkl",
+            )
+        )
+        db.commit()
+    assert client.delete(other_versions + reg["id"]).status_code == 404
+    assert client.delete(versions + request_id).status_code == 404
+    assert client.delete(versions + reg["id"]).json() == {
+        "deleted_version_id": reg["id"]
+    }
+    assert not (stored / reg["id"]).exists()
+    assert (stored / v["id"] / "sim-live.pkl").is_file()
+    after = client.get(root).json()
+    assert after["operations"] == [
+        op for op in before["operations"] if op["id"] != reg["id"]
+    ]
+    for key in (
+        "active_version_id",
+        "enabled",
+        "predict_periodicity_minutes",
+        "snapshots",
+        "issues",
+    ):
+        assert before[key] == after[key]
+    assert client.get(root + "/operations/" + reg["id"]).status_code == 404
+    assert client.get(path).json() == actual
+    assert len(post("/published", {"run_at": stamp})) == 96
+    assert len(client.get(root + "/operations/" + curve_id + "/series/0").json()) == 96
+    assert (
+        client.post(
+            root + "/backtest", json={**test, "version_id": reg["id"]}
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            root + "/activate",
+            json={"version_id": reg["id"], "expected_active": v["id"]},
+        ).status_code
+        == 404
+    )
+    assert switch(None, v["id"])["enabled"]
     with monkeypatch.context() as mock_queue:
         mock_queue.setattr(celery_app, "send_task", lambda *a, **k: None)
         req = check_request()
@@ -400,4 +490,76 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
         owner, "test", "guest"
     )
     assert client.get(root).status_code == 403
+    assert client.delete(versions + v["id"]).status_code == 403
     assert client.post(endpoint).status_code == client.get(path).status_code == 403
+
+
+def test_delete_only_version_storage(isolated_db, monkeypatch, tmp_path):
+    factory, _ = isolated_db
+    monkeypatch.setattr(routes, "SessionLocal", factory)
+    monkeypatch.setattr(pipeline, "forecast_artifacts_dir", lambda: tmp_path)
+    owner, pilot, local, ts, busy = [uuid4() for _ in range(5)]
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[get_current_user] = lambda: TokenData(
+        owner, "test", "admin"
+    )
+    client = TestClient(app)
+    root = f"/forecaster/pilot/{pilot}/management"
+    versions = root + "/versions/"
+
+    def training(uid, kind, status="ready", age=0):
+        return ForecastOperation(
+            id=uid,
+            id_pilot=pilot,
+            kind="train",
+            status=status,
+            created_at=mg.now() - timedelta(days=age),
+            updated_at=mg.now(),
+            config={"job_id": "test", "job": {"kind": kind}},
+            summary={},
+        )
+
+    with factory() as db:
+        db.add(Owners(id=owner, user="op", company_name="test", password="unused"))
+        db.flush()
+        db.add(Pilot(id=pilot, id_owner=owner, name="Pilot", timezone_name="UTC"))
+        db.flush()
+        db.add(
+            ForecastJobDB(
+                id=uuid4(),
+                id_pilot=pilot,
+                job_id="test",
+                enabled=False,
+                kind="sim",
+                artifact_path="base.pkl",
+            )
+        )
+        db.add_all(
+            [
+                training(local, "reg", age=90),
+                training(ts, "timestral", age=90),
+                training(busy, "sim", status="running"),
+            ]
+        )
+        db.add_all(training(uuid4(), "sim", "failed") for _ in range(100))
+        db.commit()
+    assert {str(local), str(ts)} <= {
+        op["id"] for op in client.get(root).json()["operations"]
+    }
+    assert client.delete(versions + str(busy)).status_code == 409
+    weights = tmp_path / "weights"
+    weights.mkdir()
+    checkpoint = weights / "shared.bin"
+    checkpoint.write_bytes(b"shared")
+    assert client.delete(versions + str(ts)).status_code == 200
+    # A missing mount must not silently orphan a local fit. Also reject links
+    # to another version or to a shared weights directory.
+    assert client.delete(versions + str(local)).status_code == 503
+    folder = tmp_path / "versions" / str(pilot) / str(local)
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(weights, target_is_directory=True)
+    assert client.delete(versions + str(local)).status_code == 503
+    assert checkpoint.read_bytes() == b"shared"
+    folder.unlink()
+    assert client.delete(versions + str(local)).status_code == 200

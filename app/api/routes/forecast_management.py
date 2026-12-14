@@ -2,6 +2,7 @@
 
 import csv
 from datetime import datetime, timedelta
+from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfoNotFoundError
 
@@ -12,11 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.db.session import SessionLocal
+from app.models import EvPilotForecastTimeseries as Point
 from app.models import (
+    ForecastHistorySnapshot,
     ForecastJobDB,
     ForecastOperation,
-    ForecastHistorySnapshot,
-    EvPilotForecastTimeseries as Point,
 )
 from app.services.common.auth import get_current_user
 from app.services.common.authorization import ensure_pilot_access, require_admin
@@ -26,7 +27,7 @@ from app.services.ev_forecast.celery_pipeline import (
     charging_sessions_to_forecast_df,
 )
 from app.services.ev_forecast.evaluation import occupancy, series
-from app.services.ev_forecast.history import Discovery, describe_history, bulk_history
+from app.services.ev_forecast.history import Discovery, bulk_history, describe_history
 from app.services.ev_forecast.site_calendar import SiteCalendar
 
 
@@ -71,8 +72,20 @@ def overview(ctx=Depends(scope)):
         .order_by(ForecastOperation.created_at.desc())
         .limit(100)
     ).all()
-    if row.active_version_id and all(r.id != row.active_version_id for r in ops):
-        ops.append(operation(db, pilot, row.active_version_id))
+    # A busy pilot can have many more backtests than candidates. Keep every
+    # selectable version (and any interrupted deletion) accessible to operators.
+    if len(ops) == 100:
+        ops.extend(
+            db.scalars(
+                select(ForecastOperation)
+                .filter_by(id_pilot=pilot.id, kind="train")
+                .where(
+                    ForecastOperation.status.in_(("ready", "deleting")),
+                    ForecastOperation.id.not_in([r.id for r in ops]),
+                )
+                .order_by(ForecastOperation.created_at.desc())
+            )
+        )
     snaps = db.scalars(
         select(ForecastHistorySnapshot)
         .filter_by(id_pilot=pilot.id)
@@ -100,6 +113,7 @@ def overview(ctx=Depends(scope)):
         }
         summaries.append(item)
     return {
+        "version_deletion": True,
         "active_version_id": row.active_version_id,
         "predict_periodicity_minutes": row.predict_periodicity_minutes,
         "capacity": _pilot_capacity(db, pilot.id),
@@ -174,10 +188,49 @@ def queue_training(payload: mg.Training, ctx=Depends(scope)):
 @router.post("/backtest", status_code=202)
 def queue_validation(payload: mg.Validation, ctx=Depends(scope)):
     db, pilot = ctx
+    # Serialize the ready check and enqueue with deletion of the same version.
     config = mg.validation_config(
-        job(db, pilot), operation(db, pilot, payload.version_id), payload
+        job(db, pilot, lock=True), operation(db, pilot, payload.version_id), payload
     )
     return mg.serialize(mg.enqueue(db, pilot.id, "backtest", config))
+
+
+@router.delete("/versions/{version_id}")
+def delete_version(version_id: UUID, ctx: Annotated[tuple, Depends(scope)]):
+    """Permanently remove an inactive fit, keeping historical curves and tests."""
+    db, pilot = ctx
+    row = job(db, pilot, lock=True)
+    target = operation(db, pilot, version_id)
+    if target.kind != "train" or target.config.get("job_id") != row.job_id:
+        raise HTTPException(404, "Version not found for this job")
+    if row.active_version_id == version_id:
+        raise HTTPException(
+            409, "Activate another forecaster before deleting this one."
+        )
+    if target.status not in ("ready", "deleting"):
+        raise HTTPException(409, "Only completed training versions can be deleted.")
+    pending = db.scalar(
+        select(ForecastOperation.id)
+        .filter_by(id_pilot=pilot.id, kind="backtest")
+        .where(
+            ForecastOperation.status.in_(("queued", "running")),
+            ForecastOperation.config["version_id"].as_string() == str(version_id),
+        )
+        .limit(1)
+    )
+    if pending:
+        raise HTTPException(
+            409, "Wait for the backtest to finish before deleting this forecaster."
+        )
+    try:
+        mg.delete_version(db, target)
+    except OSError as exc:
+        mg.log.exception("Cannot remove forecaster %s", version_id)
+        raise HTTPException(
+            503,
+            "Could not remove model files. Check shared storage and retry deletion.",
+        ) from exc
+    return {"deleted_version_id": version_id}
 
 
 @router.get("/operations/{run_id}")
@@ -223,7 +276,9 @@ def read_published(payload: Published, ctx=Depends(scope)):
         {
             "timestamp": p.forecast_time,
             "forecast": p.presence,
-            "actual": float(a) if t <= now and context.get("interval_label") == "end" else None,
+            "actual": float(a)
+            if t <= now and context.get("interval_label") == "end"
+            else None,
             "low": (p.quantiles_json or {}).get("presence_q0.1"),
             "high": (p.quantiles_json or {}).get("presence_q0.9"),
             "context": p.forecast_context,

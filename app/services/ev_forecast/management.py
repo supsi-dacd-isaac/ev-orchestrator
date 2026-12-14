@@ -1,16 +1,18 @@
 """Versioned, pilot-scoped candidate fitting and out-of-sample evaluation."""
 
-from datetime import datetime, timedelta, timezone
 import logging
+import shutil
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 from typing import Literal
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 import pandas as pd
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.models import ForecastJobDB, ForecastOperation
+
 from . import celery_pipeline as pipeline
 from .evaluation import evaluate
 from .forecast_manifest import ForecastJob
@@ -89,6 +91,36 @@ def version_job(run):
         predict_periodicity_minutes=15,
         **run.config["job"],
     )
+
+
+def delete_version(db, run):
+    """Called with the pilot job locked, after checking active and pending uses."""
+    # The API and workers must share this volume. Only UUIDs from the scoped
+    # training row select the directory, never an operator-supplied path.
+    version_id = run.id
+    base = pipeline.forecast_artifacts_dir().resolve()
+    folder = base / "versions" / str(run.id_pilot) / str(version_id)
+    # A plain Timestral version has no local fit. Its checkpoint is shared.
+    needs_fit = run.config["job"]["kind"] != "timestral" or run.summary.get("fallback")
+    if needs_fit and not folder.parent.is_dir():
+        raise OSError("Pilot model storage unavailable")
+
+    # Commit the fence before touching files. A crash or partial filesystem
+    # failure must never leave a selectable version with missing artifacts.
+    if run.status != "deleting":
+        run.status, run.updated_at = "deleting", now()
+        db.commit()
+    # Serialize retries even after releasing the job lock. Neither activation
+    # nor a new backtest accepts a version marked for deletion.
+    target = db.get(ForecastOperation, version_id, with_for_update=True)
+    if target is None:
+        return
+    if folder.resolve() != folder:
+        raise OSError("Unexpected link in version storage")
+    if folder.exists():
+        shutil.rmtree(folder)
+    db.delete(target)
+    db.commit()
 
 
 def serialize(run):
@@ -224,8 +256,9 @@ def _fit(db, run):
     }
     db.commit()
     if job.kind == "timestral":
-        from .timestral_adapter import _load_model, get_timestral_weights_dir
         import os
+
+        from .timestral_adapter import _load_model, get_timestral_weights_dir
 
         if end - df.start_time.min() < timedelta(weeks=options.history_weeks):
             raise ValueError(
