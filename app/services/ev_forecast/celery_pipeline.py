@@ -555,7 +555,11 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
         cap = options.capacity if options.capacity is not None else _pilot_capacity(db, job.id_pilot)
         pred["connected_evs"] = pred.connected_evs.clip(0, cap)
         if replay:
-            return pd.DataFrame({"time": pred.index, "presence": pred.connected_evs.to_numpy()})
+            return pd.DataFrame({
+                "time": pred.index,
+                "presence": pred.connected_evs.to_numpy(),
+                "energy_consumed": pred.energy_delivered_kwh.to_numpy(),
+            })
         n = _persist_sim(db, job, pred, run_at=run_at, start_time=start_time, context=context)
         return {**out_base, "status": "ok", "rows": n}
 

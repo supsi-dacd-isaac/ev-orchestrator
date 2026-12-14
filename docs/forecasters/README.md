@@ -47,7 +47,7 @@ For a new site, compare `reg` against `sim` on the same held-out days. Choose `r
 | `predict_periodicity_minutes` | 15 | How often the scheduler requests a new issue |
 | `freq` × `horizon` | `15min` × 96 | Time between targets and number of targets |
 | `options.statistics_resolution_minutes` | 60 | Pool historical observations in local hours, retaining 96 quarter-hour forecasts |
-| `options.retrain_days` | 30 | Offer a fresh live candidate every 30 days for an enabled, versioned, locally fitted job |
+| `schedule.retrain_days` | 30 | [Prepare a candidate](training.md#automatic-retraining) every 30 days independently of forecast generation |
 
 For a current request at 08:02 UTC on a 15-minute grid, the origin is 08:00 UTC. With 96 steps the first timestamp is 08:15 UTC and the last is 08:00 UTC the following day. A daylight-saving transition can change the local wall-clock end time. New recipes derive simulator step count and duration from `horizon` and `freq`. Direct simulator jobs use `sim_steps` and `sim_dt_hours`. All new curves label the interval end.
 

@@ -23,6 +23,10 @@ Earlier issues can benefit from observations used during fitting, including data
 
 ## Reading the results
 
+Each series point includes occupancy (`forecast`, `actual`), predicted energy (`energy_kWh`) and an estimate from the session totals (`estimated_energy_kWh`). The two quantities cover the same preceding interval. For example, a completed visit delivering 8 kWh over two hours contributes 1 kWh to each full quarter-hour. This assumes uniform delivery while connected. It cannot recover the measured power profile. Intervals overlapping sessions still open at the observation cutoff have a null estimate. For `reg_prob`, `energy_quantiles` gives kWh by probability level.
+
+Earlier backtests retain their original occupancy results. Rerun a backtest to record energy. Timestral has no energy prediction. Missing values are null. The published curve lookup also returns the energy fields, with estimates only for elapsed, end-labelled intervals. The history preview includes the same session estimate.
+
 Poll `GET management/operations/{id}`. Read `summary.metrics.all`, `summary.by_step` and `summary.origins`. For curves request `GET management/operations/{id}/series/0` and increment the zero-based index. Compare candidates on identical grids, intervals and strides.
 
 | Metric | Interpretation |

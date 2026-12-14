@@ -563,6 +563,7 @@ BEGIN;
 ALTER TABLE public.forecast_jobs ADD COLUMN IF NOT EXISTS active_version_id uuid;
 ALTER TABLE public.forecast_jobs ADD COLUMN IF NOT EXISTS legacy_config json;
 ALTER TABLE public.forecast_jobs ADD COLUMN IF NOT EXISTS last_result json;
+ALTER TABLE public.forecast_jobs ADD COLUMN IF NOT EXISTS next_retrain_at timestamptz;
 CREATE TABLE IF NOT EXISTS public.forecast_operations (
     id uuid PRIMARY KEY,
     id_pilot uuid NOT NULL REFERENCES public.pilot(id) ON DELETE CASCADE,

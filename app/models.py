@@ -300,6 +300,7 @@ class ForecastJobDB(Base):
     active_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid)
     legacy_config: Mapped[Optional[dict]] = mapped_column(JSON)
     last_result: Mapped[Optional[dict]] = mapped_column(JSON)
+    next_retrain_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True))
     lags: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text('now()'))
 

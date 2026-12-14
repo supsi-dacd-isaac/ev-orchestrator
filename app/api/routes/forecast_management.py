@@ -26,7 +26,7 @@ from app.services.ev_forecast.celery_pipeline import (
     _pilot_capacity,
     charging_sessions_to_forecast_df,
 )
-from app.services.ev_forecast.evaluation import occupancy, series
+from app.services.ev_forecast.evaluation import occupancy, series, session_energy
 from app.services.ev_forecast.history import Discovery, bulk_history, describe_history
 from app.services.ev_forecast.site_calendar import SiteCalendar
 
@@ -115,6 +115,8 @@ def overview(ctx=Depends(scope)):
     return {
         "version_deletion": True,
         "active_version_id": row.active_version_id,
+        "retrain_days": (row.options or {}).get("retrain_days") if row.next_retrain_at else None,
+        "next_retrain_at": row.next_retrain_at,
         "predict_periodicity_minutes": row.predict_periodicity_minutes,
         "capacity": _pilot_capacity(db, pilot.id),
         "enabled": row.enabled,
@@ -272,18 +274,25 @@ def read_published(payload: Published, ctx=Depends(scope)):
         db, pilot.id, end_time_after=grid[0] - step, as_of=now, include_open=True
     )
     actual = occupancy(sessions, grid, step)
+    estimates = session_energy(sessions, grid, step)
+    labelled = context.get("interval_label") == "end"
     return [
         {
             "timestamp": p.forecast_time,
             "forecast": p.presence,
-            "actual": float(a)
-            if t <= now and context.get("interval_label") == "end"
-            else None,
+            "actual": float(a) if t <= now and labelled else None,
+            "energy_kWh": p.energy_kwh,
+            "estimated_energy_kWh": kwh if t <= now and labelled else None,
+            "energy_quantiles": {
+                k.removeprefix("energy_q"): v
+                for k, v in (p.quantiles_json or {}).items()
+                if k.startswith("energy_q")
+            } or None,
             "low": (p.quantiles_json or {}).get("presence_q0.1"),
             "high": (p.quantiles_json or {}).get("presence_q0.9"),
             "context": p.forecast_context,
         }
-        for p, a, t in zip(points, actual, grid)
+        for p, a, t, kwh in zip(points, actual, grid, estimates)
     ]
 
 
@@ -291,6 +300,7 @@ class Schedule(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     enabled: bool
     predict_periodicity_minutes: int = Field(ge=1, le=1440)
+    retrain_days: int | None = Field(default=None, ge=1, le=365)
 
 
 class Switch(BaseModel):
@@ -308,11 +318,18 @@ def activate(payload: Switch, ctx=Depends(scope)):
     row = job(db, pilot, lock=True)
     if row.active_version_id != payload.expected_active:
         raise HTTPException(409, "Active version changed. Reload before switching.")
+    previous_days = (row.options or {}).get("retrain_days") if row.next_retrain_at else None
+    previous = {
+        "enabled": row.enabled,
+        "predict_periodicity_minutes": row.predict_periodicity_minutes,
+        "retrain_days": previous_days,
+    }
     if payload.expected_schedule and any(
-        getattr(row, key) != value
-        for key, value in payload.expected_schedule.model_dump().items()
+        previous[key] != value
+        for key, value in payload.expected_schedule.model_dump(exclude_unset=True).items()
     ):
         raise HTTPException(409, "Schedule changed. Reload before switching.")
+    switching = payload.version_id != row.active_version_id
     if payload.version_id:
         target = operation(db, pilot, payload.version_id)
         if (
@@ -339,11 +356,30 @@ def activate(payload: Switch, ctx=Depends(scope)):
     if payload.schedule:
         row.enabled = payload.schedule.enabled
         row.predict_periodicity_minutes = payload.schedule.predict_periodicity_minutes
+    # An omitted field preserves the timer on an existing version. An explicit
+    # null disables it. Older clients may set the original recipe option.
+    opts = dict(row.options or {})
+    days = opts.pop("retrain_days", None) if switching else previous_days
+    if payload.schedule and "retrain_days" in payload.schedule.model_fields_set:
+        days = payload.schedule.retrain_days
+    if days and (not payload.version_id or row.kind == "timestral"):
+        raise HTTPException(422, "Automatic retraining requires a locally fitted version.")
+    if days:
+        opts["retrain_days"] = days
+        if switching or days != previous_days:
+            row.next_retrain_at = mg.now() + timedelta(days=days)
+    else:
+        opts.pop("retrain_days", None)
+        row.next_retrain_at = None
+    if payload.version_id:
+        row.options = opts
     row.active_version_id = payload.version_id
     row.updated_at = mg.now()
     db.commit()
     return {
         "active_version_id": row.active_version_id,
+        "retrain_days": days,
+        "next_retrain_at": row.next_retrain_at,
         "enabled": row.enabled,
         "predict_periodicity_minutes": row.predict_periodicity_minutes,
         "model": row.kind,

@@ -29,6 +29,7 @@ def _identity(row):
         values.pop(key)
     if values["options"]:
         values["options"].pop("live_valid_at", None)
+        values["options"].pop("retrain_days", None)
     digest = hashlib.sha256(json.dumps(values, default=str, sort_keys=True).encode())
     return {"job_id": str(row.id), "recipe": digest.hexdigest()}
 

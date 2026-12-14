@@ -112,7 +112,9 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
     file = {"csv": text, "confirmation": preview["digest"]}
     assert post("/history", file)["imported"] == 230
     assert post("/history", file)["duplicates"] == 230
-    assert client.get(root + "/history").json()["sessions"] == 230
+    history = client.get(root + "/history").json()
+    assert history["sessions"] == 230
+    assert history["presence"][-1]["estimated_energy_kWh"] == 1.0
     assert "2025-07-21" in post("/holidays", {"country": "BE", "year": 2025})
 
     def finish(run):
@@ -190,7 +192,10 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
     bt = finish(pending_test)
     assert client.delete(versions + bt["id"]).status_code == 404
     assert bt["summary"]["metrics"]["all"]["n"] == 288
-    assert len(client.get(root + "/operations/" + bt["id"] + "/series/2").json()) == 96
+    points = client.get(root + "/operations/" + bt["id"] + "/series/2").json()
+    assert len(points) == 96
+    assert all(p["energy_kWh"] >= 0 and p["energy_quantiles"] is None for p in points)
+    assert sum(p["estimated_energy_kWh"] for p in points) == 64
     assert not client.get(root).json()["issues"]
 
     def switch(version, previous):
@@ -236,6 +241,9 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
     assert diagnostic["summary"]["metrics"]["all"]["n"] == 96
     assert diagnostic["summary"]["metrics"]["all"]["pinball"] >= 0
     assert diagnostic["summary"]["origins"] == [earlier.isoformat()]
+    points = client.get(root + "/operations/" + diagnostic["id"] + "/series/0").json()
+    assert all(len(p["energy_quantiles"]) == 11 for p in points)
+    assert all(p["energy_quantiles"]["0.9"] >= p["energy_quantiles"]["0.1"] >= 0 for p in points)
     assert switch(reg["id"], v["id"])["enabled"]
     with factory() as db:
         assert db.query(EvPilotForecastTimeseries).count() == 0
@@ -244,7 +252,10 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
         assert result["rows"] == 96 and not result["artifact_trained"]
         assert db.query(ChargingSessions).count() == 230
     stamp = client.get(root).json()["issues"][0]
-    assert len(post("/published", {"run_at": stamp})) == 96
+    published = post("/published", {"run_at": stamp})
+    assert len(published) == 96
+    assert all(p["energy_kWh"] >= 0 and len(p["energy_quantiles"]) == 11 for p in published)
+    assert all(p["estimated_energy_kWh"] is None for p in published)
     assert switch(v["id"], reg["id"])["model"] == "sim"
     with factory() as db:
         with pytest.raises(pipeline.ForecastSuperseded):
@@ -285,6 +296,42 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
     assert client.get(root).json()["active_version_id"] == v["id"]
     changed = post("/activate", body)
     assert not changed["enabled"] and changed["predict_periodicity_minutes"] == 15
+    # Train on a separate clock, even with automatic publication turned off.
+    timer = {
+        "version_id": reg["id"],
+        "expected_active": reg["id"],
+        "expected_schedule": {**schedule, "retrain_days": None},
+        "schedule": {**schedule, "retrain_days": 7},
+    }
+    for invalid in (0, 366, 1.5, True):
+        bad = {**timer, "schedule": {**schedule, "retrain_days": invalid}}
+        assert client.post(root + "/activate", json=bad).status_code == 422
+    next_at = post("/activate", timer)["next_retrain_at"]
+    assert datetime.fromisoformat(next_at) > mg.now() + timedelta(days=6)
+    assert client.post(root + "/activate", json=timer).status_code == 409
+    # Older callers changing only the issuance interval must preserve the timer.
+    assert post("/activate", {**timer, "expected_schedule": schedule, "schedule": schedule})["next_retrain_at"] == next_at
+    with factory() as db:
+        mg.schedule_training(db)
+        assert not queued
+        row = db.query(ForecastJobDB).filter_by(id_pilot=pilot).one()
+        row.next_retrain_at = mg.now() - timedelta(days=15)
+        db.commit()
+        mg.schedule_training(db)
+        mg.schedule_training(db)
+        assert len(queued) == 1
+        assert mg.now() + timedelta(days=5) < row.next_retrain_at <= mg.now() + timedelta(days=6)
+    refreshed = finish({"id": str(queued[0][1])})
+    assert refreshed["config"]["scheduled_from"] == reg["id"]
+    assert refreshed["config"]["job"]["options"]["snapshot_id"] != snapshot
+    assert refreshed["summary"]["sessions"] == 230
+    state = client.get(root).json()
+    assert state["options"]["snapshot_id"] == snapshot
+    assert state["active_version_id"] == reg["id"] and not state["enabled"]
+    assert state["retrain_days"] == 7
+    stop = {**timer, "expected_schedule": timer["schedule"], "schedule": timer["expected_schedule"]}
+    assert post("/activate", stop)["next_retrain_at"] is None
+    assert "retrain_days" not in client.get(root).json()["options"]
     endpoint = url + "/forecast"
     assert client.post(endpoint, json={"expected_active": v["id"]}).status_code == 409
     assert client.post(endpoint, json={"kind": "sim"}).status_code == 422
@@ -312,6 +359,7 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
     assert actual["forecast_context"]["version_id"] == reg["id"]
     assert actual["forecast_context"]["trigger"] == "on_demand"
     assert len(actual["points"]) == 96 and len(actual["points"][0]["quantiles"]) == 11
+    assert len(actual["points"][0]["energy_quantiles"]) == 11
     assert (
         client.get(url + "/total_occupancy").json()[0]["forecast_context"]["request_id"]
         == request_id

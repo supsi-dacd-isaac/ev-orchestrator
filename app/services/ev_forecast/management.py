@@ -17,7 +17,7 @@ from . import celery_pipeline as pipeline
 from .evaluation import evaluate
 from .forecast_manifest import ForecastJob
 from .input_modes import ForecastOptions, validate_options
-from .snapshots import decode_snapshot, get_snapshot
+from .snapshots import decode_snapshot, get_snapshot, make_snapshot
 
 log = logging.getLogger(__name__)
 QUEUE = "forecast_training"
@@ -58,10 +58,8 @@ class Recipe(BaseModel):
         opt = validate_options(
             self.kind, settings["options"], self.timezone, self.freq, self.horizon
         )
-        if opt.retrain_days and (
-            opt.input_mode == "calendar_only" or self.kind == "timestral"
-        ):
-            raise ValueError("Periodic training requires a live locally fitted model")
+        if opt.retrain_days and self.kind == "timestral":
+            raise ValueError("Timestral has no local model to retrain")
         return settings
 
 
@@ -247,6 +245,16 @@ def enqueue(db, pilot, kind, config):
 
 
 def _fit(db, run):
+    # Only a scheduled refresh can request a new export. Freeze in the worker,
+    # outside the scheduler lock. Never edit an active version or its snapshot.
+    cfg = run.config["job"]
+    opts = cfg["options"]
+    if run.config.get("scheduled_from") and opts.get("snapshot_id"):
+        cutoff = datetime.fromisoformat(run.config["end"])
+        snapshot = make_snapshot(db, run.id_pilot, cutoff)
+        options = {**opts, "snapshot_id": str(snapshot.id)}
+        run.config = {**run.config, "job": {**cfg, "options": options}}
+        db.commit()
     job = version_job(run)
     config = run.config
     options = ForecastOptions.model_validate(job.options)
@@ -359,36 +367,45 @@ def schedule_training(db):
             synchronize_session=False,
         )
     db.commit()
-    for row in db.scalars(
-        select(ForecastJobDB).where(
+    # The two clocks are independent. Only lock due rows, then check again
+    # so concurrent schedulers cannot both submit the same refresh.
+    ids = db.scalars(
+        select(ForecastJobDB.id).where(
             ForecastJobDB.active_version_id.is_not(None),
-            ForecastJobDB.enabled.is_(True),
+            ForecastJobDB.next_retrain_at <= now(),
         )
-    ):
-        days = (row.options or {}).get("retrain_days")
-        if not days:
+    ).all()
+    for job_id in ids:
+        row = db.get(ForecastJobDB, job_id, with_for_update=True, populate_existing=True)
+        tick = now()
+        if not row or not row.next_retrain_at or row.next_retrain_at > tick:
+            db.commit()
             continue
-        # Serialize enqueue decisions across scheduler instances for the same job.
-        db.refresh(row, with_for_update=True)
         days = (row.options or {}).get("retrain_days")
-        if not row.enabled or not row.active_version_id or not days:
+        if not row.active_version_id or not days or row.kind == "timestral":
             db.commit()
             continue
         active = db.get(ForecastOperation, row.active_version_id)
-        if not active or active.created_at + timedelta(days=days) > now():
+        if not active or active.status != "ready" or active.id_pilot != row.id_pilot:
             db.commit()
             continue
-        last = db.scalar(
-            select(ForecastOperation)
+        pending = db.scalar(
+            select(ForecastOperation.id)
             .filter_by(id_pilot=row.id_pilot, kind="train")
-            .order_by(ForecastOperation.created_at.desc())
+            .where(ForecastOperation.status.in_(("queued", "running")))
             .limit(1)
         )
-        if last and (
-            last.status in ("queued", "running")
-            or last.created_at + timedelta(days=days) > now()
-        ):
+        if pending:
             db.commit()
             continue
-        cfg = {**active.config, "end": now().isoformat(), "label": "Scheduled refresh"}
+        # Enqueue commits the next deadline and candidate together. Skip
+        # missed ticks after downtime instead of producing a burst of fits.
+        delta = timedelta(days=days)
+        row.next_retrain_at += (1 + (tick - row.next_retrain_at) // delta) * delta
+        cfg = {
+            **active.config,
+            "end": tick.isoformat(),
+            "scheduled_from": str(active.id),
+            "label": "Scheduled refresh · " + tick.strftime("%Y-%m-%d %H:%M UTC"),
+        }
         enqueue(db, row.id_pilot, "train", cfg)

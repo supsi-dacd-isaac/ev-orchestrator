@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from app.models import Chargers, ChargingSessions, Pilot
 from .celery_pipeline import charging_sessions_to_forecast_df, plug_count
-from .evaluation import occupancy
+from .evaluation import occupancy, session_energy
 
 
 class StationEdit(BaseModel):
@@ -307,7 +307,7 @@ def describe_history(db, pilot):
         last=last.isoformat(),
         arrivals=hist.values.tolist(),
         presence=[
-            dict(timestamp=t.isoformat(), actual=float(v))
-            for t, v in zip(grid, occupancy(df, grid))
+            dict(timestamp=t.isoformat(), actual=float(v), estimated_energy_kWh=kwh)
+            for t, v, kwh in zip(grid, occupancy(df, grid), session_energy(df, grid))
         ],
     )

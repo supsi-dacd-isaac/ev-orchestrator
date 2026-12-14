@@ -10,7 +10,7 @@ from app.services.ev_forecast.ev_total_forecaster import (
     ForecasterSim,
 )
 from app.services.ev_forecast.ev_utilities import generate_ev_timeseries
-from app.services.ev_forecast.evaluation import occupancy
+from app.services.ev_forecast.evaluation import occupancy, session_energy, series
 
 
 def _sessions(starts, minutes, kwh):
@@ -35,8 +35,30 @@ def test_end_labelled_fractional_presence_energy_and_boundaries():
     np.testing.assert_allclose(measured.presence, [1, 0.4, 1])
     np.testing.assert_allclose(measured.energy_consumed, [1, 2, 3])
     np.testing.assert_allclose(occupancy(df, grid[[2, 1, 1, 0]]), [1, 0.4, 0.4, 1])
+    assert session_energy(df, grid[[2, 1, 1, 0]]) == [3, 2, 2, 1]
     df.loc[1, "end_time_connection"] = pd.NaT
     np.testing.assert_allclose(occupancy(df, grid), [1, 0.4, 2])
+    assert session_energy(df, grid) == [1, None, None]
+    assert session_energy(df.iloc[:0], grid) == [0, 0, 0]
+
+
+def test_series_without_saved_energy():
+    import gzip
+    import json
+    from types import SimpleNamespace
+
+    run = SimpleNamespace(
+        config={"job": {"freq": "15min", "horizon": 1}},
+        summary={"origins": ["2026-12-14T00:00:00Z"]},
+        data=gzip.compress(json.dumps({
+            "actual": [0.5], "forecast": [1.0], "quantiles": {},
+        }).encode()),
+    )
+    point, = series(run, 0)
+    assert point["actual"] == 0.5 and point["forecast"] == 1.0
+    assert point["energy_kWh"] is None
+    assert point["estimated_energy_kWh"] is None
+    assert point["energy_quantiles"] is None
 
 
 @pytest.mark.parametrize("cls", [ForecasterReg, ForecasterRegProb])

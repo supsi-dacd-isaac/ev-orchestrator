@@ -50,14 +50,34 @@ For a calendar-only candidate, replace the options with `{"input_mode":"calendar
 | `options.timestral_size`, `history_weeks`, `timestral_calendar` | 123 or 209 million parameters, 2/4/8/12 weeks, optional calendar features. Defaults 123, 12 and true. Preparation checks weights and history. Inference reads the rolling context. There is no site-specific fine-tuning. |
 | `options.calendar` | [Calendar object](calendar.md) |
 | `options.max_live_age_minutes`, `on_stale`, `fallback_kind` | Optional positive maximum age. Default response to stale inputs is `skip`. For `calendar_only` fallback also select a snapshot and a local model. Timestral requires an explicit fallback kind. |
-| `options.retrain_days` | Optional 1–365 for enabled live local versions. The scheduler submits fresh candidates, keeping the training start and advancing the cutoff. Recent training operations can postpone the next submission. Review and activate manually. |
+| `options.retrain_days` | Legacy recipe default. Use `schedule.retrain_days` on activation to manage periodic training for live and calendar-only versions. |
+
+## Automatic retraining
+
+Use `POST management/activate` with both version IDs set to the active training ID from `GET management`. For example, a pilot with forecasts on demand only and retraining off can start weekly training without enabling automatic forecasts.
+
+```json
+{
+  "expected_active": "00000000-0000-4000-8000-000000000001",
+  "version_id": "00000000-0000-4000-8000-000000000001",
+  "expected_schedule": {"enabled": false, "predict_periodicity_minutes": 15, "retrain_days": null},
+  "schedule": {"enabled": false, "predict_periodicity_minutes": 15, "retrain_days": 7}
+}
+```
+
+Replace both UUIDs and copy the three current fields from the overview into `expected_schedule`. Send an integer from 1 through 365 for `schedule.retrain_days`, or send `null` to stop future training. An omitted value keeps the existing training timer on the same version. On a version switch include the desired cadence explicitly. Without a choice the target recipe supplies the default. The server rejects a stale expectation with HTTP 409.
+
+- Enabling, changing the number of days or activating another version starts the countdown. Read `next_retrain_at` in the overview. A day is 24 elapsed hours. Changing the forecast interval alone preserves this deadline.
+- At the deadline the scheduler submits a **new candidate** to the training worker. Each run keeps the original training start and advances the end to submission time. If a training operation is in progress the scheduler waits. Missed deadlines produce one candidate on recovery. Disabling does not cancel work already submitted.
+- Live models use completed sessions. For a frozen calendar model or fallback the worker creates a new immutable snapshot. Import new CSV data before the deadline. With no new sessions the fit can reuse the same history. The active snapshot stays unchanged.
+- Inspect the operation labelled **Scheduled refresh** in Training. Backtest and activate explicitly. Automatic retraining supports `sim`, `reg` and `reg_prob`. Timestral uses pretrained weights. A failed refresh leaves the previous version in service.
 
 ## Switch, schedule and roll back
 
 1. [Evaluate the fit](validation.md) and compare the intended version with alternatives. For production use, prepare a fresh candidate including recent data if the evaluation cutoff is old.
 2. Read `active_version_id` from `GET management`. Send `POST management/activate` with the ready training UUID as `version_id` and the observed active UUID as `expected_active`. Use JSON `null` for the initial expected value. A concurrent change returns 409.
 3. The model is available [on demand](api.md#generate-on-demand) as soon as activation succeeds. Omit `schedule` to retain the current timer. To activate and update it atomically, include both the desired `schedule` and the previously observed `expected_schedule`. Each contains `enabled` and `predict_periodicity_minutes` (integer, 1–1,440). A changed schedule returns HTTP 409 without modifying the model. To edit scheduling separately, enable with `PATCH forecast_job` and `{"enabled":true}` only when ready. Administrators can change `predict_periodicity_minutes` with `PUT /db/forecast_jobs/{job_id}`. Review the latest successful issue and actual input mode.
-4. To roll back, repeat activation targeting a previous ready training UUID. Use `version_id: null` to restore the original unmanaged job. The schedule is preserved, including any changes made since the first switch.
+4. To roll back, repeat activation targeting a previous ready training UUID. Use `version_id: null` to restore the original unmanaged job. The forecast timer is preserved. Returning to an unmanaged job stops scheduled training.
 
 Generic edits to versioned model settings are rejected. Reuse the recipe and train a new version. Legacy jobs without a promoted version retain their on-demand artifact behavior. A missing promoted artifact needs recovery from backup, a different version or a new fit. An inference does not silently retrain a promoted version.
 

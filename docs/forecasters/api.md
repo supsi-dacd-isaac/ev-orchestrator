@@ -38,7 +38,7 @@ All paths below are relative to `/forecaster/pilot/{pilot_id}/management`. Each 
 | GET | `/operations/{id}` | Status, configuration and summary. Poll queued or running work. Inspect the error for failed work. |
 | GET | `/operations/{id}/series/{index}` | A ready evaluation issue by zero-based index. Each point includes timestamp, actual, forecast, low, high and quantiles. |
 | POST | `/published` | `{"run_at":"<exact time from issues>"}` returns an operational curve and reconstructed actuals. Future actuals are null. |
-| POST | `/activate` | `{"version_id":"<ready training UUID>","expected_active":null}` for a first switch. Supply the current ID on subsequent changes. A null target restores original model settings. Optionally set the schedule in the same transaction as described in [activation](training.md). |
+| POST | `/activate` | `{"version_id":"<ready training UUID>","expected_active":null}` for a first switch. Supply the current ID on subsequent changes. A null target restores original model settings. Optionally set the forecast timer and independent [retraining interval](training.md#automatic-retraining) in the same transaction. |
 | DELETE | `/versions/{version_id}` | Permanently remove an inactive training version and its local files. Use the training UUID. [Deletion example and safeguards](#delete-an-inactive-version). |
 
 HTTP 403 indicates insufficient rights, 404 an unknown operation, issue or index, 409 a configuration conflict and 422 invalid input. A 202 response can still lead to a failed operation. The overview lists up to 100 recent operations plus older ready versions and incomplete deletions, 100 snapshots and 96 issue times. Keep operation IDs for older results.
@@ -135,7 +135,7 @@ Check `forecast_context.requested_model`, `model`, `input_mode` and `reason` for
 
 **Response and polling**
 
-- HTTP 200 returns `status: ready`, `request_id`, `pilot_id`, actual `run_at`, grid `origin_time`, `forecast_context` and ordered `points` with `timestamp`, `occupancy`, `energy_kWh` and occupancy `quantiles`. Fields unavailable for that model are null. Times are returned in the pilot zone.
+- HTTP 200 returns `status: ready`, `request_id`, `pilot_id`, actual `run_at`, grid `origin_time`, `forecast_context` and ordered `points` with `timestamp`, `occupancy`, `energy_kWh`, occupancy `quantiles` and `energy_quantiles` (kWh, for `reg_prob`). Fields unavailable for that model are null. Times are returned in the pilot zone.
 - The default and maximum wait are 30 seconds. Set `wait_seconds` to 0 for immediate acknowledgement. A pending HTTP 202 carries `request_id`, `pilot_id`, `status` and a `Retry-After` header. Poll the returned ID on the same pilot. The worker has five minutes to complete. A slow or missing worker can return HTTP 503. Allow the client and intermediary timeouts to exceed the requested wait.
 - Concurrent identical requests share the same in-flight calculation. A conflicting in-flight request, model switch or unavailable input returns HTTP 409. An invalid grid time, missing offset or out-of-range wait returns HTTP 422. Only the job's configured model and horizon are used.
 

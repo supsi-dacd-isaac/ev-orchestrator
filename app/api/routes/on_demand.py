@@ -34,6 +34,7 @@ class ForecastPoint(BaseModel):
     occupancy: float
     energy_kWh: float | None
     quantiles: dict[str, float] | None
+    energy_quantiles: dict[str, float] | None
 
 
 class Pending(BaseModel):
@@ -127,6 +128,12 @@ def _read(pilot_id, request_id, user):
                     timestamp=to_response_tz(r.forecast_time, zone),
                     occupancy=r.presence,
                     energy_kWh=r.energy_kwh,
+                    energy_quantiles={
+                        k.removeprefix("energy_q"): v
+                        for k, v in (r.quantiles_json or {}).items()
+                        if k.startswith("energy_q")
+                    }
+                    or None,
                     quantiles={
                         k.removeprefix("presence_q"): v
                         for k, v in (r.quantiles_json or {}).items()

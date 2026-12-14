@@ -2,6 +2,14 @@ BEGIN;
 ALTER TABLE public.forecast_jobs ADD COLUMN IF NOT EXISTS active_version_id uuid;
 ALTER TABLE public.forecast_jobs ADD COLUMN IF NOT EXISTS legacy_config json;
 ALTER TABLE public.forecast_jobs ADD COLUMN IF NOT EXISTS last_result json;
+ALTER TABLE public.forecast_jobs ADD COLUMN IF NOT EXISTS next_retrain_at timestamptz;
+-- Preserve timers which were running under the earlier forecast-enabled rule.
+UPDATE public.forecast_jobs
+SET next_retrain_at = now() + make_interval(days => (options->>'retrain_days')::int)
+WHERE active_version_id IS NOT NULL AND enabled AND next_retrain_at IS NULL
+  AND kind IN ('sim', 'reg', 'reg_prob')
+  AND options->>'retrain_days' ~ '^[1-9][0-9]{0,2}$'
+  AND (options->>'retrain_days')::numeric BETWEEN 1 AND 365;
 CREATE TABLE IF NOT EXISTS public.forecast_operations (
     id uuid PRIMARY KEY,
     id_pilot uuid NOT NULL REFERENCES public.pilot(id) ON DELETE CASCADE,

@@ -1,4 +1,4 @@
-"""Historical occupancy replay. Never dispatch a policy or publish evaluation data."""
+"""Historical forecast replay. Never dispatch a policy or publish evaluation data."""
 
 import gzip
 import json
@@ -15,6 +15,21 @@ from .intervals import interval_values
 def occupancy(df, grid, step=pd.Timedelta(minutes=15)):
     """Time-weighted occupancy over each preceding interval, including partial visits."""
     return interval_values(df.start_time, df.end_time_connection, grid, step)
+
+
+def session_energy(df, grid, step=pd.Timedelta(minutes=15)):
+    """Allocate completed kWh like the regression target. Open visits hide the total."""
+    starts = pd.to_datetime(df.start_time, utc=True)
+    ends = pd.to_datetime(df.end_time_connection, utc=True)
+    hours = (ends - starts).dt.total_seconds() / 3600
+    rates = df["energy (kWh)"].astype(float) / hours.where(hours > 0)
+    values = interval_values(starts, ends, grid, step, rates_kw=rates)
+    # Do not show partial totals as a measured zero or use future departures.
+    unknown = ends.isna()
+    if unknown.any():
+        pending = interval_values(starts[unknown], ends[unknown], grid, step)
+        return [None if missing else float(v) for missing, v in zip(pending, values)]
+    return values.tolist()
 
 
 def score(actual, forecast, quantiles):
@@ -124,7 +139,14 @@ def evaluate(db, job, config, progress):
         "actual": truth.tolist(),
         "forecast": point.tolist(),
         "quantiles": {str(k): v.tolist() for k, v in qs.items()},
+        "estimated_energy_kWh": session_energy(actuals, times, step),
     }
+    if "energy_consumed" in frame:
+        data["energy_kWh"] = frame.energy_consumed.to_list()
+        data["energy_quantiles"] = {
+            key.removeprefix("energy_q"): frame[key].to_list()
+            for key in frame if key.startswith("energy_q")
+        }
     return summary, gzip.compress(json.dumps(data, allow_nan=False).encode())
 
 
@@ -135,6 +157,10 @@ def series(run, index):
     n = job["horizon"]
     step = pd.Timedelta(job["freq"])
     quantiles = data["quantiles"]
+    # Older saved runs contain occupancy only. Never replay implicitly on read.
+    energy = data.get("energy_kWh")
+    estimated = data.get("estimated_energy_kWh")
+    energy_q = data.get("energy_quantiles", {})
     return [
         {
             "timestamp": (origin + (i + 1) * step).isoformat(),
@@ -143,6 +169,9 @@ def series(run, index):
             "low": quantiles["0.1"][j] if quantiles else None,
             "high": quantiles["0.9"][j] if quantiles else None,
             "quantiles": {k: v[j] for k, v in quantiles.items()},
+            "energy_kWh": energy[j] if energy is not None else None,
+            "estimated_energy_kWh": estimated[j] if estimated is not None else None,
+            "energy_quantiles": {k: v[j] for k, v in energy_q.items()} or None,
         }
         for i in range(n)
         for j in [index * n + i]
