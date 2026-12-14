@@ -18,9 +18,9 @@ import random
 import uuid
 from datetime import datetime, timedelta
 
+from app.db.migrate import upgrade
 from app.db.session import SessionLocal, engine
 from app.models import (
-    Base,
     Chargers,
     ChargingSessions,
     EvDurationCdf,
@@ -190,13 +190,14 @@ def main() -> None:
     parser.add_argument(
         "--tables-only",
         action="store_true",
-        help="Only run SQLAlchemy create_all; do not insert seed data.",
+        help="Only initialize or upgrade the schema; do not insert seed data.",
     )
     args = parser.parse_args()
 
     print(f"Using database URL host: {engine.url.host!s} / db: {engine.url.database!s}")
-    Base.metadata.create_all(bind=engine)
-    print("Tables ensured (create_all).")
+    with engine.begin() as conn:
+        upgrade(conn)
+    print("Database schema ready.")
 
     if args.tables_only:
         return

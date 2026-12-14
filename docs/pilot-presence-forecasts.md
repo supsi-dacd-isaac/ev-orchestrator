@@ -115,7 +115,7 @@ Select the actual community for the site and merge the returned snapshot into th
 
 ## Enable the optional CPU runtime
 
-Apply `app/db/migrations/add_forecast_inputs.sql` followed by `app/db/migrations/add_forecast_management.sql` to existing databases before starting the new API or worker. Fresh schema installations include the changes. Snapshots contain site session history, so retain and protect them with the rest of the pilot database. Scheduled training of a frozen profile creates a fresh snapshot for its candidate. See [automatic retraining](forecasters/training.md#automatic-retraining).
+The API upgrades a v0.2.3 database at startup. Follow the [upgrade and rollback guide](imp-upgrade.md) before replacing the running services. Snapshots contain site session history, so retain and protect them with the rest of the pilot database. Scheduled training of a frozen profile creates a fresh snapshot for its candidate. See [automatic retraining](forecasters/training.md#automatic-retraining).
 
 - Install the optional pinned runtime with `uv sync --locked --extra timestral`, or build the service image with `--build-arg INSTALL_TIMESTRAL=true`.
 - Run `python scripts/prepare_ev_timestral.py 123 --weights-dir /path/to/weights` and optionally repeat for 209. This operator step downloads and verifies the pinned model, configuration and licence. Mount that directory read-only into the worker and set `EV_TIMESTRAL_WEIGHTS_DIR` to its in-container path. No checkpoint is downloaded at startup or during inference.

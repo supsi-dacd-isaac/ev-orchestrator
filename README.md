@@ -39,10 +39,12 @@ docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:latest
 - Deploy (pull GHCR image, `.env`): [`docker-compose-deployment.yml`](docker-compose-deployment.yml)
 - Local (build from source, `.env.local`): [`docker-compose.yml`](docker-compose.yml)
 
-Deploy steps:
+**Upgrading from v0.2.3?** Follow the [IMP upgrade and rollback guide](docs/imp-upgrade.md) before changing images. Preserve the existing project, secrets and volumes. Use the release Compose file so workers wait for automatic database migration.
+
+For a fresh installation:
 
 1. Copy `.env.example` to `.env` and set at least `POSTGRES_PASSWORD`, `AUTH_SECRET_KEY`, `ADMIN_INIT_PASSWORD`, and `EV_SECRETS_KEY`.
-2. `docker compose -f docker-compose-deployment.yml up -d` (API on port **8000**).
+2. `docker compose -f docker-compose-deployment.yml up -d --wait` (API on port **8000**).
 3. `GET /health` returns `{ "status": "OK" }`.
 4. Log in as the seeded admin and create or promote operators.
 

@@ -12,6 +12,11 @@ services:
       - "5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
   redis:
     image: redis:7-alpine
@@ -39,7 +44,14 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 18
+      start_period: 10s
 
   celery_worker: &forecast_worker
     image: ghcr.io/supsi-dacd-isaac/ev-orchestrator:${EV_ORCHESTRATOR_TAG:-latest}
@@ -62,8 +74,8 @@ services:
       - ${EV_TIMESTRAL_HOST_DIR:-./forecast-weights}:/opt/forecast-weights:ro
       - forecast_artifacts:/app/app/services/ev_forecast/artifacts
     depends_on:
-      db:
-        condition: service_started
+      orchestrator:
+        condition: service_healthy
       redis:
         condition: service_healthy
 
@@ -87,8 +99,8 @@ services:
       REDBEAT_REDIS_URL: redis://redis:6379/0
       FORECASTERS_ARTIFACTS_DIR: /app/app/services/ev_forecast/artifacts
     depends_on:
-      db:
-        condition: service_started
+      orchestrator:
+        condition: service_healthy
       redis:
         condition: service_healthy
 
