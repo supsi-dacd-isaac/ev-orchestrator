@@ -44,6 +44,10 @@ def check_and_schedule_tasks() -> None:
         entry.save()
         logger.debug("Synced RedBeat entry %s every %s min", entry_name, job.predict_periodicity_minutes)
 
+    from app.db.session import SessionLocal
+    from app.services.ev_forecast.management import schedule_training
+    with SessionLocal() as db:
+        schedule_training(db)
     if FORECAST_PRUNE_ORPHAN_REDBEAT:
         _prune_orphan_redbeat(active_ids)
 

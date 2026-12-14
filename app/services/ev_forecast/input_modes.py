@@ -16,6 +16,13 @@ def statistics_minutes(value: int) -> int:
     return _resolution.validate_python(value)
 
 
+class TreeOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    n_estimators: int = Field(default=100, ge=1, le=500)
+    num_leaves: int = Field(default=31, ge=2, le=128)
+    learning_rate: float = Field(default=0.1, gt=0, le=1)
+
+
 class ForecastOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
     input_mode: Literal["live", "calendar_only"] = "live"
@@ -23,6 +30,8 @@ class ForecastOptions(BaseModel):
     calendar: dict | None = None
     use_connection_ages: bool = False
     statistics_resolution_minutes: StatisticsResolution = 15
+    regression: TreeOptions | None = None
+    retrain_days: int | None = Field(default=None, ge=1, le=365)
     live_valid_at: AwareDatetime | None = None
     max_live_age_minutes: int | None = Field(default=None, gt=0)
     on_stale: Literal["skip", "calendar_only"] = "skip"

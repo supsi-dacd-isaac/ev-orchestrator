@@ -1,0 +1,60 @@
+# Training and version control
+
+A managed model belongs to one pilot and its job. New pilots have a disabled forecast job. Create any missing job through the administrative API before training. The cockpit and API use the same service.
+
+## Example experiment
+
+Use the [API setup](api.md) or [Python example](examples/candidate.py). This request trains a point regression using all completed sessions through the cutoff.
+
+```json
+{
+  "label": "Live 30-minute profiles",
+  "end": "2025-04-01T00:00:00+02:00",
+  "job": {
+    "kind": "reg",
+    "freq": "15min",
+    "horizon": 96,
+    "timezone": "Europe/Brussels",
+    "options": {
+      "input_mode": "live",
+      "statistics_resolution_minutes": 30,
+      "use_connection_ages": true,
+      "calendar": {"country": "BE"},
+      "regression": {"n_estimators": 100, "num_leaves": 31, "learning_rate": 0.1}
+    }
+  }
+}
+```
+
+Send this body to `POST management/train`. Keep the returned `id`. Poll the operation until it reaches `ready` or `failed`. Review the recorded first and last session timestamps, count, station count and duration. Training queues work even while the issue schedule is off. A ready fit has no effect on published forecasts until activation.
+
+For a calendar-only candidate, replace the options with `{"input_mode":"calendar_only","snapshot_id":"<UUID>","statistics_resolution_minutes":60,"calendar":{"country":"BE"}}`. Use a snapshot whose data extends to the selected cutoff. Current connections, lags of live measurements and a watermark are unnecessary.
+
+## Recipe reference
+
+| Field | Values and effect |
+| --- | --- |
+| `start`, `end` | Optional aware timestamps outside `job`. Include sessions that start on or after start and finish by end. Defaults are all history through submission time or snapshot cutoff. Set end explicitly before a backtest. |
+| `job.kind` | `sim`, `reg`, `reg_prob` or `timestral` |
+| `job.freq`, `job.horizon` | `15min`, `30min`, `1h`, `2h` and 1–192 steps. The defaults are 15 minutes and 96. Timestral requires these defaults. |
+| `job.timezone` | IANA time zone, defaults to UTC. Set it explicitly for local behavior. |
+| `job.sim_power_kw` | Positive per-vehicle charging power, default 11 kW, maximum 1000 |
+| `job.lags` | Optional regression lags in output steps. Use 1–192 entries of 1–2880 steps. Omit for model defaults. |
+| `job.cal_fraction` | Fraction reserved for reg_prob calibration, strictly between 0 and 1, default 0.2 |
+| `options.input_mode`, `snapshot_id` | Live by default. A frozen primary or fallback needs a snapshot UUID. |
+| `options.statistics_resolution_minutes` | 15 by default, also 30, 60 or 120. Affects local fitted profiles. Timestral uses this only for its optional fallback. |
+| `options.capacity`, `use_connection_ages` | Optional nonnegative site ceiling. Use elapsed connections in live SIM and regression if enabled. |
+| `options.regression` | 1–500 trees, 2–128 leaves, learning rate above 0 through 1. Defaults shown in the example. |
+| `options.timestral_size`, `history_weeks`, `timestral_calendar` | 123 or 209 million parameters, 2/4/8/12 weeks, optional calendar features. Defaults 123, 12 and true. Preparation checks weights and history. Inference reads the rolling context. There is no site-specific fine-tuning. |
+| `options.calendar` | [Calendar object](calendar.md) |
+| `options.max_live_age_minutes`, `on_stale`, `fallback_kind` | Optional positive maximum age. Default response to stale inputs is `skip`. For `calendar_only` fallback also select a snapshot and a local model. Timestral requires an explicit fallback kind. |
+| `options.retrain_days` | Optional 1–365 for enabled live local versions. The scheduler submits fresh candidates, keeping the training start and advancing the cutoff. Recent training operations can postpone the next submission. Review and activate manually. |
+
+## Switch, schedule and roll back
+
+1. [Evaluate the fit](validation.md) and compare the intended version with alternatives. For production use, prepare a fresh candidate including recent data if the evaluation cutoff is old.
+2. Read `active_version_id` from `GET management`. Send `POST management/activate` with the ready training UUID as `version_id` and the observed active UUID as `expected_active`. Use JSON `null` for the initial expected value. A concurrent change returns 409.
+3. Check the schedule. Enable with `PATCH forecast_job` and `{"enabled":true}` only when ready. Administrators can change `predict_periodicity_minutes` with `PUT /db/forecast_jobs/{job_id}`. Review the latest successful issue and actual input mode.
+4. To roll back, repeat activation targeting a previous ready training UUID. Use `version_id: null` to restore the original unmanaged job. The schedule is preserved, including any changes made since the first switch.
+
+Generic edits to versioned model settings are rejected. Reuse the recipe and train a new version. Legacy jobs without a promoted version retain their on-demand artifact behavior. A missing promoted artifact needs recovery from backup, a different version or a new fit. An inference does not silently retrain a promoted version.

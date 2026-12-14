@@ -16,7 +16,7 @@ from app.schemas.database import (
     GridLoadForecastedCreate, GridLoadForecastedUpdate, GridLoadForecastedRead,
     ForecastJobCreate, ForecastJobUpdate, ForecastJobRead,
 )
-from app.services.ev_forecast.api_configuration import check_job
+from app.services.ev_forecast.api_configuration import check_job, protect_version
 from app.services.common.auth import TokenData, get_current_user, hash_password
 from app.services.common.secrets import SecretsConfigError, SecretDecryptError
 from app.services.common.pilot_secrets import (
@@ -1137,11 +1137,12 @@ def c(
     db = SessionLocal()
     try:
         require_admin(current_user)
-        obj = db.query(ForecastJobDB).filter(ForecastJobDB.job_id == job_id).first()
+        obj = db.query(ForecastJobDB).filter(ForecastJobDB.job_id == job_id).with_for_update().first()
         if not obj:
             raise HTTPException(status_code=404, detail="Forecast job not found")
         data = payload.dict(exclude_unset=True)
         data.pop('updated_at', None)
+        protect_version(obj, data)
         get = lambda k: data.get(k, getattr(obj, k))
         check_job(db, obj.id_pilot, get("kind"), get("options"), get("timezone"), get("freq"), get("horizon"))
         # If renaming job_id, check uniqueness

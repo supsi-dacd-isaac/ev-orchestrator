@@ -29,6 +29,8 @@ class ForecastJob:
     horizon: Optional[int] = None
     lags: Optional[list[int]] = None
     options: dict | None = None
+    version_id: UUID | None = None
+    guard_active: bool = False
 
 
 def forecast_artifacts_dir() -> Path:
@@ -77,6 +79,8 @@ def _jobs_from_db() -> list[ForecastJob]:
                         timezone=row.timezone,
                         cal_fraction=row.cal_fraction,
                         options=row.options,
+                        version_id=row.active_version_id,
+                        guard_active=True,
                         horizon=row.horizon,
                         lags=([int(x) for x in row.lags] if isinstance(row.lags, list) else None),
                     )

@@ -13,3 +13,5 @@ venv/
 
 # Local-only debug helper
 app/run_debug.py
+forecast-weights/
+app/services/ev_forecast/artifacts/

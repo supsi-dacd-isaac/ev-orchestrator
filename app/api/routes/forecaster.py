@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 from sqlalchemy import func
 
-from app.services.ev_forecast.api_configuration import check_job
+from app.services.ev_forecast.api_configuration import check_job, protect_version
 from app.services.ev_forecast.snapshots import make_snapshot
 from app.services.ev_forecast.input_modes import ForecastOptions, KINDS
 from app.db.session import SessionLocal
@@ -324,10 +324,11 @@ def configure_pilot_forecast_job(
     db = SessionLocal()
     try:
         ensure_pilot_access(db, current_user, pilot_id, allow_guest=False, require_user_ownership=True)
-        job = db.query(ForecastJobDB).filter(ForecastJobDB.id_pilot == pilot_id).first()
+        job = db.query(ForecastJobDB).filter(ForecastJobDB.id_pilot == pilot_id).with_for_update().first()
         if not job:
             raise HTTPException(status_code=404, detail="No forecast job found for this pilot")
         changes = payload.model_dump(mode="json", exclude_unset=True)
+        protect_version(job, changes)
         merged = {k: changes.get(k, getattr(job, k)) for k in ("kind", "options", "timezone", "freq", "horizon")}
         check_job(db, pilot_id, merged["kind"], merged["options"], merged["timezone"], merged["freq"], merged["horizon"])
         for k in ("options", "timezone", "freq", "horizon"):

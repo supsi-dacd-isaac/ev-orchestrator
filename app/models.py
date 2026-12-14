@@ -297,6 +297,9 @@ class ForecastJobDB(Base):
     sim_power_kw: Mapped[float] = mapped_column(Double(53), nullable=False, server_default=text('11.0'))
     cal_fraction: Mapped[float] = mapped_column(Double(53), nullable=False, server_default=text('0.2'))
     options: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    active_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid)
+    legacy_config: Mapped[Optional[dict]] = mapped_column(JSON)
+    last_result: Mapped[Optional[dict]] = mapped_column(JSON)
     lags: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text('now()'))
 
@@ -318,3 +321,18 @@ class SystemErrors(Base):
     session_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid)
     error_message: Mapped[str] = mapped_column(String, nullable=False)
     context: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+
+
+class ForecastOperation(Base):
+    """A saved candidate, or a retrospective evaluation of one immutable candidate."""
+    __tablename__ = "forecast_operations"
+    __table_args__ = (ForeignKeyConstraint(["id_pilot"], ["pilot.id"], ondelete="CASCADE"),)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    id_pilot: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    kind: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
+    config: Mapped[dict] = mapped_column(JSON)
+    summary: Mapped[dict] = mapped_column(JSON)
+    data: Mapped[Optional[bytes]] = mapped_column(LargeBinary, deferred=True)

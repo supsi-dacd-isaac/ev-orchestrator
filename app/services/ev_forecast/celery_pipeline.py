@@ -97,8 +97,11 @@ def _register_legacy_forecaster_pickle_modules() -> None:
 
 def _resolved_artifact_path(job: ForecastJob) -> Path:
     base = forecast_artifacts_dir().resolve()
+    if job.version_id is not None:
+        suffix = "calendar" if (job.options or {}).get("input_mode") == "calendar_only" else "live"
+        return base / "versions" / str(job.id_pilot) / str(job.version_id) / f"{job.kind}-{suffix}.pkl"
     path = (base / job.artifact_path).resolve()
-    if not path.is_relative_to(base) or path == base:
+    if not path.is_relative_to(base) or path == base or path.is_relative_to(base / "versions"):
         raise ValueError("artifact_path escapes FORECASTERS_ARTIFACTS_DIR")
     return path
 
@@ -111,6 +114,8 @@ def _reg_ctor_kwargs(job: ForecastJob) -> dict:
     if job.lags is not None:
         k["lags"] = job.lags
     o = ForecastOptions.model_validate(job.options or {})
+    if o.regression is not None:
+        k["lgb_params"] = o.regression.model_dump()
     k.update(input_mode=o.input_mode, calendar=SiteCalendar(o.calendar, job.timezone) if o.calendar else None,
              use_connection_ages=o.use_connection_ages, statistics_resolution_minutes=o.statistics_resolution_minutes)
     return k
@@ -131,7 +136,9 @@ def _artifact_key(job: ForecastJob) -> tuple:
     return (
         version, job.id_pilot, job.kind, job.timezone, job.freq, job.horizon,
         tuple(job.lags) if job.lags is not None else None, job.cal_fraction, o.statistics_resolution_minutes,
-    ) + (inputs if (o.input_mode != "live" or o.use_connection_ages or o.calendar) else ())
+    ) + (inputs if (o.input_mode != "live" or o.use_connection_ages or o.calendar) else ()) + (
+        (o.regression.model_dump_json(),) if o.regression else ()
+    )
 
 
 def _train_and_save_model(job: ForecastJob, df: pd.DataFrame, *, trained_through: datetime):
@@ -187,7 +194,7 @@ def _ensure_model(
 
     if path.is_file() and path.stat().st_size > 0:
         stale = (
-            snapshot is None and FORECAST_ARTIFACT_MAX_AGE_DAYS > 0
+            job.version_id is None and snapshot is None and FORECAST_ARTIFACT_MAX_AGE_DAYS > 0
             and (datetime.now(timezone.utc).timestamp() - path.stat().st_mtime) / 86400
             > FORECAST_ARTIFACT_MAX_AGE_DAYS
         )
@@ -208,6 +215,8 @@ def _ensure_model(
             except (OSError, pickle.UnpicklingError, EOFError, AttributeError) as e:
                 logger.warning("Failed to load %s (%s); will retrain if data allows", path, e)
 
+    if job.version_id is not None:
+        return None, {**extra, "error": "active_version_unavailable"}
     df = decode_snapshot(snapshot) if snapshot is not None else charging_sessions_to_forecast_df(db, job.id_pilot, as_of=as_of)
     if df.empty:
         return None, {**extra, "error": "no_completed_sessions"}
@@ -274,6 +283,26 @@ def _quantile_dict_from_row(row: pd.Series) -> dict | None:
     return out or None
 
 
+class ForecastSuperseded(Exception):
+    """The operator switched models or disabled this job during inference."""
+
+
+def _publish(db, job, points):
+    if job.guard_active:
+        from app.models import ForecastJobDB
+
+        # Switches use the same row lock. A slow inference must never replace a
+        # newer active version's forecast after the switch has committed.
+        current = db.query(ForecastJobDB.id).filter_by(
+            id_pilot=job.id_pilot, job_id=job.id, enabled=True,
+            active_version_id=job.version_id,
+        ).with_for_update().first()
+        if current is None:
+            raise ForecastSuperseded(job.id)
+    db.add_all(points)
+    db.commit()
+
+
 def _persist_reg_like(
     db: Session,
     job: ForecastJob,
@@ -315,8 +344,7 @@ def _persist_reg_like(
             )
         )
         count += 1
-    db.add_all(to_add)
-    db.commit()
+    _publish(db, job, to_add)
     return count
 
 
@@ -347,8 +375,7 @@ def _persist_sim(
                 quantiles_json=None,
             )
         )
-    db.add_all(to_add)
-    db.commit()
+    _publish(db, job, to_add)
     return len(to_add)
 
 
@@ -381,7 +408,26 @@ def _apply_reg_post_processing(
     return pred
 
 
-def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | None = None) -> dict:
+def calendar_job(job, kind, snapshot_id):
+    mode = "calendar_only"
+    if kind != job.kind:
+        # A fallback must keep the primary model's output cadence and horizon.
+        if kind == "sim":
+            step = pd.Timedelta(job.freq)
+            job = replace(job, sim_dt_hours=step / pd.Timedelta(hours=1),
+                          sim_steps=job.horizon or int(pd.Timedelta(days=1) / step))
+        elif job.kind == "sim":
+            step = pd.Timedelta(hours=job.sim_dt_hours)
+            job = replace(job, freq=f"{step.value}ns", horizon=job.sim_steps)
+    path = Path(job.artifact_path)
+    job = replace(job, kind=kind, options={**(job.options or {}), "input_mode": mode},
+                  artifact_path=str(path.with_name(f"{path.stem}.{kind}.calendar.{snapshot_id}.pkl")))
+    return job
+
+
+def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | None = None,
+                     replay: bool = False, candidate=None) -> dict | pd.DataFrame:
+    """Replay uses historical issue times and never writes to the published series."""
     from app.services.ev_forecast.ev_total_forecaster import (  # noqa: WPS433
         ForecasterReg,
         ForecasterRegProb,
@@ -393,7 +439,10 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
         raise ValueError("Forecast issue requires a timezone")
     run_at = run_at.astimezone(timezone.utc)
     options = validate_options(job.kind, job.options, job.timezone, job.freq, job.horizon)
-    kind, mode, reason = effective_mode(job.kind, options, run_at)
+    if replay and not job.version_id:
+        raise ValueError("Replay requires a pinned version")
+    kind, mode, reason = ((job.kind, options.input_mode, "replay") if replay
+                          else effective_mode(job.kind, options, run_at))
     if mode is None:
         return {"status": "skipped", "reason": reason, "rows": 0, "artifact_trained": False}
     calendar = SiteCalendar(options.calendar, job.timezone) if options.calendar else None
@@ -404,32 +453,25 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
     else:
         calendar_version = calendar.version if calendar else None
     context = {"model": kind, "requested_model": job.kind, "input_mode": mode, "reason": reason,
+               "version_id": str(job.version_id) if job.version_id else None,
                "state_valid_at": options.live_valid_at.isoformat() if options.live_valid_at else None,
                "calendar_version": calendar_version, "snapshot_id": None, "history_through": None}
     snapshot = None
-    if mode == "calendar_only":
+    if mode == "calendar_only" and not replay:
         try:
             snapshot = get_snapshot(db, job.id_pilot, options.snapshot_id, run_at)
         except ValueError:
             return {"status": "skipped", "reason": "history_snapshot_unavailable", "rows": 0, "artifact_trained": False}
         context.update(snapshot_id=str(snapshot.id), history_through=snapshot.data_through.isoformat(),
                        export_available_from=snapshot.created_at.isoformat())
-        if kind != job.kind:
-            # A fallback must keep the primary model's output cadence and horizon.
-            if kind == "sim":
-                step = pd.Timedelta(job.freq)
-                job = replace(job, sim_dt_hours=step / pd.Timedelta(hours=1),
-                              sim_steps=job.horizon or int(pd.Timedelta(days=1) / step))
-            elif job.kind == "sim":
-                step = pd.Timedelta(hours=job.sim_dt_hours)
-                job = replace(job, freq=f"{step.value}ns", horizon=job.sim_steps)
-        path = Path(job.artifact_path)
-        job = replace(job, kind=kind, options={**(job.options or {}), "input_mode": mode},
-                      artifact_path=str(path.with_name(f"{path.stem}.{kind}.calendar.{snapshot.id}.pkl")))
+        job = calendar_job(job, kind, snapshot.id)
     if kind == "timestral":
-        return _run_timestral(db, job, options, calendar, run_at, context)
+        return _run_timestral(db, job, options, calendar, run_at, context, replay=replay)
     context["statistics_resolution_minutes"] = options.statistics_resolution_minutes
-    model, ensure_meta = _ensure_model(db, job, snapshot=snapshot, as_of=run_at)
+    if replay:
+        model, ensure_meta = candidate, {}
+    else:
+        model, ensure_meta = _ensure_model(db, job, snapshot=snapshot, as_of=run_at)
     if model is None:
         reason = ensure_meta.get("error", "unknown")
         return {
@@ -472,8 +514,8 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
                 ages.setdefault(str(station), []).append((now - start).total_seconds() / 3600)
             counts = {k: len(v) for k, v in ages.items()}
         future_only = mode == "calendar_only" or "input_mode" in (job.options or {})
-        if snapshot is not None:
-            seed_key = f"{job.id_pilot}/{snapshot.id}/{start_time.isoformat()}".encode()
+        if snapshot is not None or replay:
+            seed_key = f"{job.id_pilot}/{options.snapshot_id}/{start_time.isoformat()}".encode()
             context["simulation_seed"] = int.from_bytes(hashlib.sha256(seed_key).digest()[:4], "big")
             model.rng = np.random.default_rng(context["simulation_seed"])
         pred = model.predict(
@@ -487,6 +529,8 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
             pred = pred.iloc[1:]
         cap = options.capacity if options.capacity is not None else _pilot_capacity(db, job.id_pilot)
         pred["connected_evs"] = pred.connected_evs.clip(0, cap)
+        if replay:
+            return pd.DataFrame({"time": pred.index, "presence": pred.connected_evs.to_numpy()})
         n = _persist_sim(db, job, pred, run_at=run_at, start_time=start_time, context=context)
         return {**out_base, "status": "ok", "rows": n}
 
@@ -524,13 +568,15 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
     if current is not None and current > capacity:
         logger.warning("Pilot %s has %d open sessions for %d places", job.id_pilot, current, capacity)
     pred = _apply_reg_post_processing(pred, current, capacity)
+    if replay:
+        return pred
     n = _persist_reg_like(
         db, job, pred, use_pdf=probabilistic, run_at=run_at, forecast_anchor=anchor, context=context,
     )
     return {**out_base, "status": "ok", "rows": n}
 
 
-def _run_timestral(db, job, options, calendar, run_at, context):
+def _run_timestral(db, job, options, calendar, run_at, context, *, replay=False):
     from .timestral_adapter import get_timestral_weights_dir, forecast_timestral
     anchor = pd.Timestamp(run_at).floor("15min")
     index = pd.date_range(end=anchor, periods=options.history_weeks * 672, freq="15min").tz_convert(job.timezone)
@@ -561,5 +607,7 @@ def _run_timestral(db, job, options, calendar, run_at, context):
     pred = forecast_timestral(history, future, weights_dir=get_timestral_weights_dir(options.timestral_size),
                               calendar_features=features, capacity=cap, current_occupancy=int(df.end_time_connection.isna().sum()))
     context.update(size_millions=options.timestral_size, history_weeks=options.history_weeks, history_through=index[-1].isoformat())
+    if replay:
+        return pred
     count = _persist_reg_like(db, job, pred, use_pdf=True, run_at=run_at, forecast_anchor=anchor, context=context)
     return {"status": "ok", "rows": count, "artifact_trained": False}

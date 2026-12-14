@@ -13,3 +13,14 @@ def check_job(db, pilot_id, kind, options, tz, freq, horizon):
             get_snapshot(db, pilot_id, config.snapshot_id, datetime.now(timezone.utc))
     except (ValueError, TypeError, ZoneInfoNotFoundError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+def protect_version(row, changes):
+    """A generic configuration edit must never mutate a promoted model in place."""
+    if row.active_version_id is None:
+        return
+    for key, value in changes.items():
+        if key in {"predict_periodicity_minutes", "enabled"}:
+            continue
+        if getattr(row, key) != value:
+            raise HTTPException(409, "Train and activate a new version before changing these model settings")

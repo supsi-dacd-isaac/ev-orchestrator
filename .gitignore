@@ -32,3 +32,4 @@ app/services/ev_forecast/artifacts/*.pkl
 tests/_e2e_*.json
 tests/_e2e_*.md
 tests/_e2e_rows.json
+/forecast-weights/

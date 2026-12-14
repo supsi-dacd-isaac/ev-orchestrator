@@ -1,0 +1,266 @@
+"""Administrative lifecycle of a pilot forecast, independent of charging control."""
+
+from datetime import datetime, timedelta
+from uuid import UUID
+from zoneinfo import ZoneInfoNotFoundError
+
+import holidays
+import pandas as pd
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+
+from app.db.session import SessionLocal
+from app.models import (
+    ForecastJobDB,
+    ForecastOperation,
+    ForecastHistorySnapshot,
+    EvPilotForecastTimeseries as Point,
+)
+from app.services.common.auth import get_current_user
+from app.services.common.authorization import ensure_pilot_access, require_admin
+from app.services.ev_forecast import management as mg
+from app.services.ev_forecast.celery_pipeline import (
+    _pilot_capacity,
+    charging_sessions_to_forecast_df,
+)
+from app.services.ev_forecast.evaluation import occupancy, series
+from app.services.ev_forecast.history import describe_history, bulk_history
+from app.services.ev_forecast.site_calendar import SiteCalendar
+
+
+def scope(pilot_id: UUID, user=Depends(get_current_user)):
+    require_admin(user)
+    with SessionLocal() as db:
+        pilot = ensure_pilot_access(db, user, pilot_id)
+        try:
+            yield db, pilot
+        except (ValueError, ZoneInfoNotFoundError, OverflowError, TypeError) as exc:
+            raise HTTPException(422, str(exc)[:300]) from exc
+
+
+router = APIRouter(
+    prefix="/forecaster/pilot/{pilot_id}/management", tags=["forecast management"]
+)
+
+
+def job(db, pilot, lock=False):
+    q = select(ForecastJobDB).filter_by(id_pilot=pilot.id)
+    rows = db.scalars(q.with_for_update() if lock else q).all()
+    if len(rows) != 1:
+        raise HTTPException(409, "Management requires exactly one job for this pilot")
+    return rows[0]
+
+
+def operation(db, pilot, run_id):
+    run = db.scalar(select(ForecastOperation).filter_by(id=run_id, id_pilot=pilot.id))
+    if run is None:
+        raise HTTPException(404, "Operation not found for this pilot")
+    return run
+
+
+@router.get("")
+def overview(ctx=Depends(scope)):
+    db, pilot = ctx
+    row = job(db, pilot)
+    ops = db.scalars(
+        select(ForecastOperation)
+        .filter_by(id_pilot=pilot.id)
+        .order_by(ForecastOperation.created_at.desc())
+        .limit(100)
+    ).all()
+    if row.active_version_id and all(r.id != row.active_version_id for r in ops):
+        ops.append(operation(db, pilot, row.active_version_id))
+    snaps = db.scalars(
+        select(ForecastHistorySnapshot)
+        .filter_by(id_pilot=pilot.id)
+        .order_by(ForecastHistorySnapshot.created_at.desc())
+        .limit(100)
+    )
+    issues = db.scalars(
+        select(Point.run_at)
+        .filter_by(id_pilot=pilot.id)
+        .distinct()
+        .order_by(Point.run_at.desc())
+        .limit(96)
+    )
+    last = row.last_result or {}
+    next_estimate = None
+    if row.enabled and last.get("at"):
+        next_estimate = datetime.fromisoformat(last["at"]) + timedelta(
+            minutes=row.predict_periodicity_minutes
+        )
+    summaries = []
+    for r in ops:
+        item = mg.serialize(r)
+        item["summary"] = {
+            k: v for k, v in r.summary.items() if k not in ("origins", "by_step")
+        }
+        summaries.append(item)
+    return {
+        "active_version_id": row.active_version_id,
+        "capacity": _pilot_capacity(db, pilot.id),
+        "enabled": row.enabled,
+        "model": row.kind,
+        "options": row.options or {},
+        "next_estimate": next_estimate,
+        "last_result": last,
+        "issues": list(issues),
+        "operations": summaries,
+        "snapshots": [
+            dict(
+                id=s.id,
+                sessions=s.sessions,
+                created_at=s.created_at,
+                data_through=s.data_through,
+            )
+            for s in snaps
+        ],
+    }
+
+
+@router.get("/history")
+def history(ctx=Depends(scope)):
+    return describe_history(*ctx)
+
+
+class ImportFile(BaseModel):
+    csv: str = Field(min_length=1, max_length=8388608)
+    confirmation: str | None = None
+
+
+@router.post("/history")
+def import_file(payload: ImportFile, ctx=Depends(scope)):
+    db, pilot = ctx
+    job(db, pilot, lock=True)
+    return bulk_history(db, pilot.id, payload.csv, payload.confirmation)
+
+
+class CalendarYear(BaseModel):
+    country: str
+    subdivision: str | None = None
+    year: int = Field(ge=1900, le=2150)
+
+
+@router.post("/holidays")
+def holiday_preview(payload: CalendarYear, ctx=Depends(scope)):
+    site = SiteCalendar(
+        dict(country=payload.country, subdivision=payload.subdivision or None),
+        ctx[1].timezone_name,
+    )
+    days = holidays.country_holidays(
+        site.country, subdiv=site.subdivision, years=payload.year
+    )
+    return {d.isoformat(): name for d, name in days.items()}
+
+
+@router.post("/train", status_code=202)
+def queue_training(payload: mg.Training, ctx=Depends(scope)):
+    db, pilot = ctx
+    config = mg.training_config(db, job(db, pilot), payload)
+    return mg.serialize(mg.enqueue(db, pilot.id, "train", config))
+
+
+@router.post("/backtest", status_code=202)
+def queue_validation(payload: mg.Validation, ctx=Depends(scope)):
+    db, pilot = ctx
+    config = mg.validation_config(
+        job(db, pilot), operation(db, pilot, payload.version_id), payload
+    )
+    return mg.serialize(mg.enqueue(db, pilot.id, "backtest", config))
+
+
+@router.get("/operations/{run_id}")
+def get_operation(run_id: UUID, ctx=Depends(scope)):
+    return mg.serialize(operation(*ctx, run_id))
+
+
+@router.get("/operations/{run_id}/series/{index}")
+def read_series(run_id: UUID, index: int, ctx=Depends(scope)):
+    run = operation(*ctx, run_id)
+    if (
+        run.kind != "backtest"
+        or run.status != "ready"
+        or not 0 <= index < len(run.summary["origins"])
+    ):
+        raise HTTPException(404, "No such evaluation issue")
+    return series(run, index)
+
+
+class Published(BaseModel):
+    run_at: mg.AwareDatetime
+
+
+@router.post("/published")
+def read_published(payload: Published, ctx=Depends(scope)):
+    db, pilot = ctx
+    points = db.scalars(
+        select(Point)
+        .filter_by(id_pilot=pilot.id, run_at=payload.run_at)
+        .order_by(Point.forecast_time)
+    ).all()
+    if not points:
+        raise HTTPException(404, "Issue not found")
+    grid = pd.DatetimeIndex([p.forecast_time for p in points])
+    now = mg.now()
+    sessions = charging_sessions_to_forecast_df(
+        db, pilot.id, end_time_after=grid[0], as_of=now, include_open=True
+    )
+    actual = occupancy(sessions, grid)
+    return [
+        {
+            "timestamp": p.forecast_time,
+            "forecast": p.presence,
+            "actual": int(a) if t <= now else None,
+            "low": (p.quantiles_json or {}).get("presence_q0.1"),
+            "high": (p.quantiles_json or {}).get("presence_q0.9"),
+            "context": p.forecast_context,
+        }
+        for p, a, t in zip(points, actual, grid)
+    ]
+
+
+class Switch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version_id: UUID | None
+    expected_active: UUID | None
+
+
+@router.post("/activate")
+def activate(payload: Switch, ctx=Depends(scope)):
+    """Promote a ready candidate or restore the original unmanaged job."""
+    db, pilot = ctx
+    row = job(db, pilot, lock=True)
+    if row.active_version_id != payload.expected_active:
+        raise HTTPException(409, "Active version changed. Reload before switching.")
+    if payload.version_id:
+        target = operation(db, pilot, payload.version_id)
+        if (
+            target.status != "ready"
+            or target.kind != "train"
+            or target.config["job_id"] != row.job_id
+        ):
+            raise HTTPException(
+                409, "Only a ready version of this job can be activated"
+            )
+        settings = target.config["job"]
+        if row.active_version_id is None:
+            row.legacy_config = {k: getattr(row, k) for k in settings}
+    else:
+        if not row.legacy_config:
+            raise HTTPException(409, "No previous configuration")
+        settings = row.legacy_config
+        row.legacy_config = None
+    watermark = (row.options or {}).get("live_valid_at")
+    for key, value in settings.items():
+        setattr(row, key, value)
+    if watermark:
+        row.options = {**(row.options or {}), "live_valid_at": watermark}
+    row.active_version_id = payload.version_id
+    row.updated_at = mg.now()
+    db.commit()
+    return {
+        "active_version_id": row.active_version_id,
+        "enabled": row.enabled,
+        "model": row.kind,
+    }

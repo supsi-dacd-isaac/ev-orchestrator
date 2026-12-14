@@ -1,5 +1,7 @@
 # Pilot presence forecasts
 
+For versioned training, evaluation, activation and rollback, use the [forecasting handbook](forecasters/README.md). The direct job examples below apply to unmanaged jobs.
+
 Use scheduled forecast jobs for sites that need a time series of connected vehicles. Forecast generation and reads do not dispatch charging actions. A 15-minute job with 96 steps covers one day. The regression and Timestral timestamps start at +15 minutes. When a simulator job explicitly selects an input mode, its first published point is also one step ahead. Legacy simulator jobs without an explicit mode keep their t0 to +23 h 45 min labels.
 
 ## Select inputs and model
@@ -68,7 +70,7 @@ For offline comparisons, pass `--statistics-resolution-minutes 60` to
 
 ### Monthly export with no live events
 
-1. Import the operator's completed sessions through the existing authenticated `POST /sessions/import_csv/{pilot_id}`. The CSV must identify connections and their start/end times. The required header is `start_time,end_time,end_charging_time,id_charger,energy_delivered_kwh`. The importer matches the charger **name** in `id_charger` within the pilot. Submit each completed session only once. For a periodic refresh, import just the new records, then create a fresh full snapshot from the database.
+1. Import completed sessions using the [two-step management CSV importer](forecasters/historical-data.md). The older multipart `POST /sessions/import_csv/{pilot_id}` accepts a different format with the header `start_time;end_time;end_charging_time;id_charger;energy_delivered_kwh` and day-first dates. Identify chargers by name. Import only the new records on each refresh.
 2. After import, send `POST /forecaster/pilot/{pilot_id}/snapshots` with an aware cutoff, for example `{"data_through":"2026-11-01T00:00:00+01:00"}`. With `{}` the cutoff is now. The response includes the snapshot UUID, cutoff, creation time and session count. Creation never activates a job. Empty exports are rejected.
 3. Select `calendar_only` and the returned UUID. The following example uses reg_prob. Replace the placeholder with the actual snapshot UUID.
 
@@ -111,7 +113,7 @@ Select the actual community for the site and merge the returned snapshot into th
 
 ## Enable the optional CPU runtime
 
-Apply `app/db/migrations/add_forecast_inputs.sql` to existing databases before starting the new API or worker. Fresh schema installations include the changes. Snapshots contain site session history, so retain and protect them with the rest of the pilot database. The feature does not create exports automatically or alter existing jobs.
+Apply `app/db/migrations/add_forecast_inputs.sql` followed by `app/db/migrations/add_forecast_management.sql` to existing databases before starting the new API or worker. Fresh schema installations include the changes. Snapshots contain site session history, so retain and protect them with the rest of the pilot database. The feature does not create exports automatically or alter existing jobs.
 
 - Install the optional pinned runtime with `uv sync --locked --extra timestral`, or build the service image with `--build-arg INSTALL_TIMESTRAL=true`.
 - Run `python scripts/prepare_ev_timestral.py 123 --weights-dir /path/to/weights` and optionally repeat for 209. This operator step downloads and verifies the pinned model, configuration and licence. Mount that directory read-only into the worker and set `EV_TIMESTRAL_WEIGHTS_DIR` to its in-container path. No checkpoint is downloaded at startup or during inference.

@@ -1,0 +1,54 @@
+# Deployment handoff
+
+## Build and distribution
+
+The [publish workflow](../../.github/workflows/publish-docker.yml) runs on **release published**. It builds the CPU-capable runtime and publishes `ghcr.io/supsi-dacd-isaac/ev-orchestrator` with the exact release tag and `latest`. A branch push does not publish this image. The installation team chooses when to deploy the released version. A locally built test image is independent of this workflow.
+
+For an isolated development environment use the [development Compose file](../../docker-compose.yml) and `uv sync --locked`. For a CPU image with the optional Timestral runtime build with `docker build --build-arg INSTALL_TIMESTRAL=true -t ev-orchestrator:test .`. Checkpoints are separate from the application image.
+
+## Upgrade checklist for the installation team
+
+1. Record the previous tag, Compose configuration and enabled jobs. Back up the database, model volume and separately managed weights. Keep credentials outside version control.
+2. Obtain the [deployment Compose file](../../docker-compose-deployment.yml) from the selected release and set `EV_ORCHESTRATOR_TAG` to the published tag. Keep the existing project name and volumes. Configure the host weights directory if applicable. Use the same app image for API, inference, training and scheduler.
+3. Stage the image and review service definitions with `docker compose -f docker-compose-deployment.yml config --quiet`. During the upgrade window, drain any in-flight work and stop the app services. Keep PostgreSQL available.
+4. On existing databases, apply [forecast inputs](../../app/db/migrations/add_forecast_inputs.sql) then [forecast management](../../app/db/migrations/add_forecast_management.sql) with a schema owner. Both migrations are additive and repeatable. The [fresh schema](../../app/db/db_schema.sql) includes both. A database predating the pilot forecast tables must have those earlier migrations applied first.
+5. Start the API, `celery_worker` for `celery`, `forecast_training` for `forecast_training`, and `celery_beat` for scheduling. Both forecast workers need the same persistent `FORECASTERS_ARTIFACTS_DIR`. Preserve the directory across restarts. Load only worker-produced artifacts from trusted storage.
+6. Verify the service health, existing jobs and an authenticated management read. On a disabled test pilot, train and backtest, confirm no publication, test switching and restore the original settings. Check an enabled pilot's next scheduled issue before considering the upgrade complete.
+
+Example for the deployment Compose file and an **existing** database using its configured database role, from a checkout of the chosen release.
+
+```sh
+set -eu
+for file in add_forecast_inputs.sql add_forecast_management.sql
+do
+  docker compose -f docker-compose-deployment.yml exec -T db \
+    sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+    < "app/db/migrations/$file"
+done
+```
+
+The application image also contains the SQL under `/app/app/db/migrations`. For application rollback, restore the previous app services and compatible settings and artifacts together. Select original job settings before reverting to a version without managed models. Keep backups available. A rollback to a previous **model** on the same application only needs [version activation](training.md).
+
+## Optional CPU checkpoints
+
+Prepare each selected model once, on a machine with download access and the optional runtime, then transfer the prepared directory to the application host.
+
+```sh
+uv run --locked --extra timestral python scripts/prepare_ev_timestral.py 123 --weights-dir ./forecast-weights
+uv run --locked --extra timestral python scripts/prepare_ev_timestral.py 209 --weights-dir ./forecast-weights
+```
+
+The deployment Compose file mounts `EV_TIMESTRAL_HOST_DIR` read-only in both workers. The directory must contain the prepared size subdirectories. Limit CPU threads and benchmark on the target host. GPU hardware is unnecessary.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Queued work never starts | Training worker connected to the same broker and listening on `forecast_training`. Queued tasks expire after an hour. A scheduler check marks timed-out work failed, including running work without progress for a day. |
+| Training ready, inference misses a model | Shared volume, artifact permissions, version agreement and both checkpoint mounts |
+| Skipped issue | Last result, watermark age, snapshot availability and calendar availability |
+| Wrong local hour | Pilot and model IANA zones, input offsets and whether the client requested `tz=UTC` |
+| Empty or stale result | Enabled flag, RedBeat entry, inference worker and actual origin. Training and activation alone do not publish. |
+| Incomplete comparison | Check the issue interval, frequency, horizon and stride. Inspect observation coverage. |
+
+History snapshots and evaluation curves contain site data. Manage retention and backups as for session history. Display limits on the operation list do not remove stored data.
