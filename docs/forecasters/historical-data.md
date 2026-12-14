@@ -35,7 +35,7 @@ If freshness checking is configured, also POST `{"valid_at":"2025-03-03T12:15:00
 
 ## Periodic file
 
-Use the cockpit's History tab or the two-step [management import](api.md). Submit UTF-8 CSV as the JSON field `csv`. Use semicolons, a decimal point or comma for kWh, exact registered charger **names** in `id_charger` and ISO 8601 times with explicit offsets.
+For a new pilot use **Forecast job → Guided setup** or the [discovery API](api.md#register-chargers-from-a-file). With existing registrations you can also use the standard **History** import. Submit UTF-8 CSV as the JSON field `csv`. Use semicolons, a decimal point or comma for kWh, stable charger **names** in `id_charger` and ISO 8601 times with explicit offsets.
 
 ```csv
 id_charger;start_time;end_time;energy_delivered_kwh;end_charging_time
@@ -43,7 +43,15 @@ EV1;2025-03-03T08:10:00+01:00;2025-03-03T12:10:00+01:00;12.6;2025-03-03T10:00:00
 EV1;2025-03-04T09:00:00+01:00;2025-03-04T11:00:00+01:00;0;
 ```
 
-The final column is optional. Use at most 50,000 data rows and 8 MiB per file. Preview first. Send the same CSV again with `confirmation` equal to its returned `digest`. Errors block the entire batch. The API reports the first 15 problems. It rejects ambiguous or unknown chargers, negative or non-finite energy, invalid dates, future disconnections and conflicting sessions. Charger and connection start identify a duplicate. Matching end and energy are skipped. No existing session is overwritten.
+The final column is optional. Use at most 50,000 data rows and 8 MiB per file. Preview first. Send the same CSV again with `confirmation` equal to its returned `digest`. Errors block the entire batch. The API reports the first 15 problems. The standard import rejects ambiguous or unknown chargers, negative or non-finite energy, invalid dates, future disconnections and conflicting sessions. Charger and connection start identify a duplicate. Matching end and energy are skipped. No existing session is overwritten.
+
+### Check the proposed registrations
+
+Guided setup matches names within the selected pilot and lets you map file identifiers to existing chargers or register new ones. Review the mapping on every upload. Two identifiers cannot share a destination. Changes require a fresh preview. Existing charger settings are preserved.
+
+The preview counts simultaneous connections in the file after removing duplicate starts. A disconnection at the next arrival time frees its place. Each new charger's proposed plug count is its observed peak, a lower bound if some plugs were never used. Check this against the physical installation. The site's proposed capacity sums all registered places, including chargers missing from this file, plus the new ones. A separate model capacity override can still limit forecasts. Days with arrivals and the date span use the pilot time zone. Gaps may indicate incomplete coverage.
+
+For example, a file with one charger and two non-overlapping sessions suggests one plug. If the charger supports two simultaneous vehicles, set its plug count to two and preview again. Confirming saves the new registration and the accepted sessions together. No control event is sent.
 
 The older multipart `POST /sessions/import_csv/{pilot_id}` uses a different format with semicolons and `DD.MM.YYYY HH:MM` timestamps, default UTC. It can create chargers. Keep these workflows separate.
 

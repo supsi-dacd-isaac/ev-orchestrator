@@ -16,7 +16,7 @@ For a new site, compare `reg` against `sim` on the same held-out days. Choose `r
 ## Start here
 
 1. [Understand the pipeline](architecture.md) and the difference between per-charger forecasts, pilot forecasts and external signals.
-2. [Prepare the session history](historical-data.md). Choose continuous event updates or a periodic file. Confirm that the pilot has one job and that its chargers are registered.
+2. [Prepare the session history](historical-data.md). Choose continuous event updates or a periodic file. Confirm that the pilot has one job. For a new site, **Forecast job → Guided setup** can register chargers from the file after review.
 3. [Configure local holidays and exceptions](calendar.md). School calendars need an explicit coverage period.
 4. [Train and manage versions](training.md). Run the [Python example](examples/candidate.py) against a test pilot. It stops after evaluation.
 5. [Validate on unseen days](validation.md), compare versions, then deliberately activate the preferred candidate. Enabling the schedule is a separate step.

@@ -1,5 +1,6 @@
 """Administrative lifecycle of a pilot forecast, independent of charging control."""
 
+import csv
 from datetime import datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfoNotFoundError
@@ -25,7 +26,7 @@ from app.services.ev_forecast.celery_pipeline import (
     charging_sessions_to_forecast_df,
 )
 from app.services.ev_forecast.evaluation import occupancy, series
-from app.services.ev_forecast.history import describe_history, bulk_history
+from app.services.ev_forecast.history import Discovery, describe_history, bulk_history
 from app.services.ev_forecast.site_calendar import SiteCalendar
 
 
@@ -125,6 +126,8 @@ def history(ctx=Depends(scope)):
 
 
 class ImportFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    discovery: Discovery | None = None
     csv: str = Field(min_length=1, max_length=8388608)
     confirmation: str | None = None
 
@@ -133,7 +136,12 @@ class ImportFile(BaseModel):
 def import_file(payload: ImportFile, ctx=Depends(scope)):
     db, pilot = ctx
     job(db, pilot, lock=True)
-    return bulk_history(db, pilot.id, payload.csv, payload.confirmation)
+    try:
+        return bulk_history(
+            db, pilot.id, payload.csv, payload.confirmation, payload.discovery
+        )
+    except csv.Error as exc:
+        raise HTTPException(422, "Invalid CSV quoting or field size") from exc
 
 
 class CalendarYear(BaseModel):

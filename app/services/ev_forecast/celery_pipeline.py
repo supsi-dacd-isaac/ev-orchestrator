@@ -379,15 +379,16 @@ def _persist_sim(
     return len(to_add)
 
 
+def plug_count(value) -> int:
+    """Legacy connector labels such as Type2 represent one charging place."""
+    count = str(value).strip()
+    return int(count) if count.isdecimal() else 1
+
+
 def _pilot_capacity(db: Session, pilot_id: UUID) -> int:
-    """Read simultaneous charging places, including chargers without recent sessions."""
+    """Include registered chargers without recent sessions."""
     plugs = db.query(Chargers.plugs).filter(Chargers.id_pilot == pilot_id).all()
-    capacity = 0
-    for (value,) in plugs:
-        count = str(value).strip()
-        # Older registrations store a connector type (e.g. Type2) for one point.
-        capacity += int(count) if count.isdecimal() else 1
-    return capacity
+    return sum(plug_count(value) for (value,) in plugs)
 
 
 def _apply_reg_post_processing(

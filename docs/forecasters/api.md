@@ -1,6 +1,6 @@
 # HTTP API and worked example
 
-Use [authentication](../../README.md#authentication-and-roles) and an administrator account for management. Use a test pilot with registered chargers, a job and historical observations. Set `EV_API` to the service root including any proxy prefix. Set `EV_TOKEN` in the process environment from a secure session and `PILOT` to the pilot UUID. Avoid putting tokens in scripts, logs or URLs.
+Use [authentication](../../README.md#authentication-and-roles) and an administrator account for management. Use a test pilot with exactly one job. Register chargers and import history before training. Set `EV_API` to the service root including any proxy prefix. Set `EV_TOKEN` in the process environment from a secure session and `PILOT` to the pilot UUID. Avoid putting tokens in scripts, logs or URLs.
 
 ```sh
 P="$EV_API/forecaster/pilot/$PILOT"
@@ -29,7 +29,7 @@ All paths below are relative to `/forecaster/pilot/{pilot_id}/management`. Each 
 | --- | --- | --- |
 | GET | empty | Current version, enabled flag, capacity, settings, last result, estimated next run, recent operations, snapshots and published issue times |
 | GET | `/history` | Completed and open session counts, dates, station count, arrival matrix by local weekday/hour and up to 14 days of presence |
-| POST | `/history` | `{"csv":"…"}` previews. Repeat with `"confirmation":"<digest>"` to import. Inspect accepted, duplicates, rejected, errors and imported counts. |
+| POST | `/history` | `{"csv":"…"}` previews. Repeat with `"confirmation":"<digest>"` to import. Include `"discovery": {}` to propose registrations. Inspect the counts and plan before committing. |
 | POST | `/holidays` | `{"country":"CH","subdivision":"TI","year":2025}` returns a date-to-name map |
 | POST | `/train` | [Training body](training.md). HTTP 202 with a training operation. Its ID becomes the version ID. |
 | POST | `/backtest` | [Evaluation body](validation.md). HTTP 202 with a separate backtest ID. |
@@ -58,3 +58,34 @@ api "$P/total_energy?tz=UTC"
 ```
 
 The default response zone is the pilot zone. An empty array means there are no published rows. The latest available issue can predate the current version or a skipped run. Check `origin_time`, `forecast_context.version_id`, `model`, `input_mode` and `reason`. Quantiles use string keys such as `"0.1"` and `"0.9"` and can be fractional. The energy endpoint returns point values. These reads never start training, issue a forecast or trigger a charging decision.
+
+
+## Register chargers from a file
+
+An administrator can preview a [UTF-8 session file](historical-data.md#periodic-file) on a pilot with no chargers. Use the shell helper above and `jq`. The first request only reads the file and the pilot.
+
+```sh
+preview_file() {
+  jq -n --rawfile csv sessions.csv --argjson discovery "$1" \
+    '{csv:$csv, discovery:$discovery}' | api "$M/history" --data-binary @-
+}
+preview_file '{}'
+```
+
+Inspect `accepted`, `duplicates`, `rejected`, `errors` and `plan`. Each station has a source identifier, target name, optional existing ID, observed peak, session count and proposed settings. For example, use the following mapping if the file contains EV1 and the physical unit has two plugs. The site coordinates apply to all new chargers. An existing match keeps its own settings.
+
+```sh
+settings='{"latitude":46.0,"longitude":8.9,"edits":[{"source":"EV1","name":"North","plugs":2,"type":"AC","nominal_power":22}]}'
+review=$(preview_file "$settings")
+printf '%s\n' "$review" | jq .
+```
+
+Only after checking that preview, submit the same file and settings with the returned digest.
+
+```sh
+digest=$(printf '%s\n' "$review" | jq -er 'select(.rejected == 0 and .accepted > 0) | .digest') &&
+  jq -n --rawfile csv sessions.csv --argjson discovery "$settings" --arg confirmation "$digest" \
+    '{csv:$csv, discovery:$discovery, confirmation:$confirmation}' | api "$M/history" --data-binary @-
+```
+
+A changed plan or stale digest returns HTTP 422. Preview again before retrying. Check `imported` and `created` in the response. New chargers inherit the pilot owner and have no explicit control policy. Defaults are the observed peak for plugs, AC, 11 kW and placeholder coordinates (0, 0). Verify or replace these placeholders. The operation leaves scheduling and the active version unchanged. Omitting `discovery` keeps the existing registered-name-only import.
