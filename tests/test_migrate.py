@@ -146,3 +146,49 @@ def test_workers_wait_for_upgraded_api(filename):
     assert services["orchestrator"]["depends_on"]["db"]["condition"] == "service_healthy"
     for name in ("celery_worker", "forecast_training", "celery_beat"):
         assert services[name]["depends_on"]["orchestrator"]["condition"] == "service_healthy"
+
+
+def test_preflight_accepts_history_and_reports_schema_drift(isolated_db):
+    from sqlalchemy import MetaData
+    from scripts.upgrade import source_issues
+
+    factory, engine = isolated_db
+    old_database(factory, engine)
+    with engine.begin() as conn:
+        baseline = MetaData()
+        baseline.reflect(bind=conn)
+        conn.exec_driver_sql("""
+            ALTER TABLE actions ALTER COLUMN correction_applied DROP NOT NULL;
+            ALTER TABLE system_errors ALTER COLUMN error_message TYPE text;
+        """)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        assert source_issues(conn, baseline, True) == []
+    with engine.begin() as conn:
+        conn.exec_driver_sql("""
+            ALTER TABLE actions DROP COLUMN decision_context;
+            ALTER TABLE charging_sessions ALTER COLUMN last_event_time TYPE timestamp;
+            ALTER TABLE pilot DROP CONSTRAINT pilot_unique;
+            ALTER TABLE chargers DROP CONSTRAINT fk_pilot;
+            ALTER TABLE system_errors ALTER COLUMN source DROP NOT NULL;
+            ALTER TABLE forecast_jobs ADD COLUMN options text;
+            CREATE TABLE forecast_operations(id int);
+        """)
+        problems = source_issues(conn, baseline, True)
+        assert "missing actions.decision_context" in problems
+        assert "incompatible type for charging_sessions.last_event_time" in problems
+        assert "missing unique constraint on pilot" in problems
+        assert "unexpected foreign key on chargers" in problems
+        assert "unexpected nullability for system_errors.source" in problems
+        assert "partial migration of forecast_jobs" in problems
+        assert "unexpected forecast_operations on v0.2.3" in problems
+
+
+def test_preflight_accepts_migrated_schema(isolated_db):
+    from scripts.upgrade import source_issues
+
+    factory, engine = isolated_db
+    old_database(factory, engine)
+    with engine.begin() as conn:
+        migrate.upgrade(conn)
+        assert source_issues(conn, Base.metadata, False) == []

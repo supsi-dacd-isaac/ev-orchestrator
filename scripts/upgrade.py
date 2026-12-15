@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from inspect import getsource
 from pathlib import Path
 
 REPO = "supsi-dacd-isaac/ev-orchestrator"
@@ -21,7 +22,8 @@ FILE = Path("docker-compose-deployment.yml")
 ENV = Path(".env")
 ARTIFACTS = "/app/app/services/ev_forecast/artifacts"
 OLD = "60106b51983da266bdd418851a6b35784c94730e81c4e7b4eb4025241075b0cf"
-TEMPLATE = "2c253ee0d8c05b299864cc4ed940ce47bc1bfb8cef838d1548710a7927b0cf9c"
+RC3_TEMPLATE = "2c253ee0d8c05b299864cc4ed940ce47bc1bfb8cef838d1548710a7927b0cf9c"
+TEMPLATE = "020b0bc73fcdd9353d67312d3ac9b6059da3237b61d2f719df1ffbfba1f6d615"
 API, BEAT, WORKER, TRAIN = "orchestrator", "celery_beat", "celery_worker", "forecast_training"
 APPS = (API, WORKER, TRAIN, BEAT)
 OLD_APPS = (API, WORKER, BEAT)
@@ -70,7 +72,7 @@ def fetch(url):
 
 
 def template(tag, allow_rc):
-    require(version(tag) >= version("v0.3.0-rc.3"), "This upgrade requires RC3 or newer.")
+    require(version(tag) >= version("v0.3.0-rc.4"), "This upgrade requires RC4 or newer.")
     require(allow_rc or "-rc." not in tag, "Pre-release. Use --allow-rc only for isolated tests.")
     meta = json.loads(fetch(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}"))
     require(
@@ -101,7 +103,7 @@ def replacement(current, target, legacy):
             target = target.replace(default, match[0])
             current = current.replace(match[0], default)
     require(
-        hashlib.sha256(current.encode()).hexdigest() == (OLD if legacy else TEMPLATE),
+        hashlib.sha256(current.encode()).hexdigest() in ({OLD} if legacy else {RC3_TEMPLATE, TEMPLATE}),
         "Local edits to the deployment template need manual review. No files replaced.",
     )
     return target.encode()
@@ -177,6 +179,112 @@ def discover():
         "The deployment directory and backup location must be writable.",
     )
     return project, overrides
+
+
+def source_issues(conn, metadata, legacy):
+    """Executed inside the running API against its own models, including on v0.2.3."""
+    from sqlalchemy import UniqueConstraint, inspect as reflect
+
+    if conn.exec_driver_sql("SELECT current_schema()").scalar_one() != "public":
+        return ["expected the public schema"]
+    issues = []
+    inspector = reflect(conn)
+    if legacy:
+        for name in ("ev_schema_migrations", "forecast_history_snapshots", "forecast_operations"):
+            if inspector.has_table(name, schema="public"):
+                issues.append(f"unexpected {name} on v0.2.3")
+
+    def sql_type(t):
+        return t.compile(dialect=conn.dialect)
+
+    options = dict(schema="public", filter_names=list(metadata.tables))
+    columns = inspector.get_multi_columns(**options)
+    pks = inspector.get_multi_pk_constraint(**options)
+    uniques = inspector.get_multi_unique_constraints(**options)
+    fks = inspector.get_multi_foreign_keys(**options)
+    for name, table in metadata.tables.items():
+        key = ("public", name)
+        if key not in columns:
+            issues.append(f"missing table {name}")
+            continue
+        actual = {c["name"]: c for c in columns[key]}
+        for col in table.columns:
+            path = f"{name}.{col.name}"
+            found = actual.get(col.name)
+            if not found:
+                issues.append(f"missing {path}")
+                continue
+            # The September SQL migrations and create_all produced these two variants.
+            expected, observed = sql_type(col.type), sql_type(found["type"])
+            if expected != observed and not (
+                path == "system_errors.error_message" and (expected, observed) == ("VARCHAR", "TEXT")
+            ):
+                issues.append(f"incompatible type for {path}")
+            if found["nullable"] != col.nullable and not (
+                path == "actions.correction_applied" and found["nullable"]
+            ):
+                issues.append(f"unexpected nullability for {path}")
+        for col in actual.values():
+            if col["name"] not in table.columns and not col["nullable"] and col["default"] is None:
+                issues.append(f"extra required column in {name}")
+        if pks[key]["constrained_columns"] != list(table.primary_key.columns.keys()):
+            issues.append(f"unexpected primary key on {name}")
+        for constraint in table.constraints:
+            if isinstance(constraint, UniqueConstraint) and not any(
+                u["column_names"] == list(constraint.columns.keys()) for u in uniques[key]
+            ):
+                issues.append(f"missing unique constraint on {name}")
+        for fk in table.foreign_key_constraints:
+            if not any(
+                entry["constrained_columns"] == list(fk.column_keys)
+                and entry["referred_schema"] in (None, "public")
+                and entry["referred_table"] == fk.referred_table.name
+                and entry["referred_columns"] == [e.column.name for e in fk.elements]
+                and entry["options"].get("ondelete") == fk.ondelete
+                and entry["options"].get("onupdate") == fk.onupdate
+                for entry in fks[key]
+            ):
+                issues.append(f"unexpected foreign key on {name}")
+    if legacy:
+        # Avoid taking over a partially migrated forecast installation.
+        for name, new in {
+            "forecast_jobs": {"options", "active_version_id", "legacy_config", "last_result", "next_retrain_at"},
+            "ev_pilot_forecast_timeseries": {"forecast_context"},
+        }.items():
+            if any(c["name"] in new for c in columns.get(("public", name), [])):
+                issues.append(f"partial migration of {name}")
+    return issues
+
+
+def inspect_source(legacy):
+    """Run version-specific checks using the installed API's database role."""
+    import json
+    from app.db.session import engine
+    from app.models import Base
+    with engine.begin() as conn:
+        conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+        conn.exec_driver_sql("SET LOCAL lock_timeout = '3s'")
+        conn.exec_driver_sql("SET LOCAL statement_timeout = '15s'")
+        issues = source_issues(conn, Base.metadata, legacy)
+        if legacy and not issues and not conn.exec_driver_sql("""
+            SELECT has_schema_privilege('public', 'CREATE')
+                AND bool_and(pg_has_role(relowner, 'USAGE'))
+            FROM pg_class WHERE oid IN ('public.forecast_jobs'::regclass,
+                                        'public.ev_pilot_forecast_timeseries'::regclass)
+        """).scalar_one():
+            issues.append("migration role lacks schema or table permissions")
+        print(json.dumps(issues))
+
+
+def check_source(api, legacy):
+    # Keep upgrade.py standalone. Only the API container needs SQLAlchemy.
+    code = getsource(source_issues) + getsource(inspect_source) + f"inspect_source({legacy!r})\n"
+    data = code.encode()
+    result = docker("exec", "-i", api, "python", "-B", "-", data=data, timeout=60)
+    issues = json.loads(result.splitlines()[-1])
+    require(not issues, "Source schema needs manual review. " + ", ".join(issues[:8]))
+    if not legacy:
+        docker("exec", api, *SCHEMA)
 
 
 def inventory(container):
@@ -343,6 +451,7 @@ class Upgrade:
             FILE: replacement(self.originals[FILE].decode(), target, legacy),
         }
         self.check_config()
+        check_source(self.old[API]["Id"], legacy)
         self.before = inventory(self.db)
         require(self.before["owners"], "Empty installation. Check the project and database.")
         self.backup = None
@@ -587,6 +696,7 @@ class Upgrade:
             {k: c["Id"] for k, c in self.old.items()} == {k: c["Id"] for k, c in self.running().items()},
             "Running containers changed.",
         )
+        check_source(self.old[API]["Id"], TRAIN not in self.apps)
         print("Pausing the API and scheduler, then draining workers...")
         written = []
         try:

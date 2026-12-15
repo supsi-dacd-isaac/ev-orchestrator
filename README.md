@@ -30,10 +30,10 @@ Other docs: [`CONFIGURATION.md`](CONFIGURATION.md) (what is a secret vs configur
 
 ## Docker image and deployment
 
-A GitHub Release publishes an image to GitHub Container Registry. The repository and the GHCR package are configured separately: if GitHub creates the package as private, set it to public in the package settings.
+Each published release pushes only its versioned image to GitHub Container Registry. Stable releases and pre-releases leave the existing `latest` tag unchanged. Use the image and deployment file from the same release. This example is for an isolated test.
 
 ```bash
-docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:latest
+docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:v0.3.0-rc.4
 ```
 
 - Deploy (pull GHCR image, `.env`): [`docker-compose-deployment.yml`](docker-compose-deployment.yml)
@@ -41,9 +41,9 @@ docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:latest
 
 **Upgrading from v0.2.3?** Use the [single-command IMP upgrade](docs/imp-upgrade.md) for automatic backup, migration and verification, or follow the [manual upgrade and recovery guide](docs/imp-upgrade-manual.md).
 
-For a fresh installation:
+### Fresh installation
 
-1. Copy `.env.example` to `.env` and set at least `POSTGRES_PASSWORD`, `AUTH_SECRET_KEY`, `ADMIN_INIT_PASSWORD`, and `EV_SECRETS_KEY`.
+1. Copy `.env.example` to `.env` and set at least `POSTGRES_PASSWORD`, `AUTH_SECRET_KEY`, `ADMIN_INIT_PASSWORD`, and `EV_SECRETS_KEY`. Set `EV_ORCHESTRATOR_TAG` to the approved release tag. The deployment file requires an explicit value.
 2. `docker compose -f docker-compose-deployment.yml up -d --wait` (API on port **8000**).
 3. `GET /health` returns `{ "status": "OK" }`.
 4. Log in as the seeded admin and create or promote operators.

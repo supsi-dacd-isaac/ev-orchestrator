@@ -2,7 +2,7 @@
 
 Prefer the [single-command upgrade](imp-upgrade.md) for a standard installation. Follow this manual procedure if you manage the change yourself. If the script has already created a backup, see [failure and rollback](#5-failure-and-rollback) before taking any further action.
 
-Use this procedure for an existing PostgreSQL 16 installation with Docker Compose v2 and the published GHCR image. **v0.3.0-rc.3 is for validation only.** For production, wait for approval and use the exact stable tag and Compose file from that release. Schedule a maintenance window. Keep clients paused until the checks pass.
+Use this procedure for an existing PostgreSQL 16 installation with Docker Compose v2 and the published GHCR image. **v0.3.0-rc.4 is for validation only.** For production, wait for approval and use the exact stable tag and Compose file from that release. Schedule a maintenance window. Keep clients paused until the checks pass.
 
 ## What changes
 
@@ -13,6 +13,8 @@ Use this procedure for an existing PostgreSQL 16 installation with Docker Compos
 - Timestral alone requires [separate CPU weights](forecasters/deployment.md#optional-cpu-checkpoints). No weights are needed for existing ANN policies, sim, reg or reg_prob.
 
 ## 1. Identify the running installation
+
+For the standard deployment, run the [read-only preflight](imp-upgrade.md#automatic-upgrade) before stopping services even if you plan to upgrade manually. For custom deployments compare the installed schema with the running version and verify the migration role on a restored copy. The automatic SQL revisions start from v0.2.3. Do not replay older policy migrations.
 
 Use Bash in the existing deployment directory. Use the same project name, overrides and Docker context for every command. Adapt the function if the site already uses `-p` or additional `-f` files. Stop if the service list, image revision or mounted volumes do not match the installation you intend to upgrade. Check available disk space for both images and the backup.
 
@@ -29,7 +31,7 @@ docker image inspect "$previous" --format '{{json .RepoDigests}} {{index .Config
 docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{range .Mounts}}{{.Name}} {{.Destination}} {{end}}' "$(evcompose ps -q db)" "$worker"
 ```
 
-Record the actual image digest. The old template used a moving `latest` tag. Preserve the old image locally and retain registry access. Record enabled forecast jobs, pilot and charger counts and current policy assignments. Save custom override files and any separately managed models or weights alongside the backups. Restrict access to the backup directory and move a protected copy off host.
+Record the actual image digest. The v0.2.3 deployment file used `latest`. Publishing a new version now leaves that tag untouched. Always pin the approved version in the new file. Preserve the old image locally and retain registry access. Record enabled forecast jobs, pilot and charger counts and current policy assignments. Save custom override files and any separately managed models or weights alongside the backups. Restrict access to the backup directory and move a protected copy off host.
 
 ```bash
 backup=$(mktemp -d "$HOME/ev-before-upgrade.XXXXXXXX")
@@ -64,7 +66,7 @@ Check that the archive contains the expected tables and files. Rehearse the rest
 
 ## 3. Install the release
 
-Put the chosen release's deployment file in the same directory. Reapply local network restrictions, proxy and storage overrides. Keep PostgreSQL and Redis private. Preserve the existing `pg_data` and `forecast_artifacts` mounts. Share the writable artifact volume with the API and both workers. In the existing `.env`, set **one** `EV_ORCHESTRATOR_TAG` entry to the approved tag. For an isolated RC rehearsal use `EV_ORCHESTRATOR_TAG=v0.3.0-rc.3`. Check for shell overrides.
+Put the chosen release's deployment file in the same directory. Reapply local network restrictions, proxy and storage overrides. Keep PostgreSQL and Redis private. Preserve the existing `pg_data` and `forecast_artifacts` mounts. Share the writable artifact volume with the API and both workers. In the existing `.env`, set **one** `EV_ORCHESTRATOR_TAG` entry to the approved tag. For an isolated RC rehearsal use `EV_ORCHESTRATOR_TAG=v0.3.0-rc.4`. Check for shell overrides.
 
 ```bash
 evcompose config --quiet

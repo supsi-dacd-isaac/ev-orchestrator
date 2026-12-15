@@ -4,21 +4,28 @@ Choose the **automatic upgrade** below or follow the [manual procedure](imp-upgr
 
 ## Automatic upgrade
 
-1. Save [upgrade.py](../scripts/upgrade.py) in the **running deployment directory** beside `.env` and `docker-compose-deployment.yml`. On GitHub use **Download raw file**. Leave both existing files in place.
-2. During the maintenance window, pause external callers. Run the following command with the approved release tag. Check the project and data counts, then type `UPGRADE` once.
+1. From the approved release, save [upgrade.py](../scripts/upgrade.py) in the **running deployment directory** beside `.env` and `docker-compose-deployment.yml`. On GitHub use **Download raw file**. Leave both existing files in place.
+2. Before scheduling downtime, run `python3 upgrade.py v0.3.0 --check` with the approved published tag. This checks the running installation without pulling the image, changing deployment files or stopping services. Resolve any reported differences first.
+3. During the maintenance window, pause external callers. Run the following command with the approved release tag. Check the project and data counts, then type `UPGRADE` once.
 
    ```bash
    python3 upgrade.py v0.3.0
    ```
 
-   **Example only.** Use this tag only after the stable release is published and approved. For an isolated rehearsal with the current candidate use `python3 upgrade.py v0.3.0-rc.3 --allow-rc`. Add `--check` to inspect the installation without pulling an image, stopping services or writing files.
-3. After the success message, sign in with your usual account, check the pilots and schedules, then resume callers. Keep a protected off-host copy of the printed backup directory.
+   **Example only.** Use this tag only after the stable release is published and approved. For an isolated rehearsal with the current candidate use `python3 upgrade.py v0.3.0-rc.4 --allow-rc --check` first, then repeat without `--check` on the test host.
+4. After the success message, sign in with your usual account, check the pilots and schedules, then resume callers. Keep a protected off-host copy of the printed backup directory.
 
 ## Before starting
 
 Use the local Linux Docker host, Python 3.9 or newer and recent Docker Compose v2. No pip packages, Git checkout or SQL commands are required. Allow access to GitHub and GHCR. Reserve space for the new image, a backup and a temporary database restore. Keep your own backups of external weights and configuration files.
 
 The script supports the standard v0.2.3 deployment and the matching template from RC3 onward. It discovers the running project and compatible Compose overrides in the same directory. Simple host port changes and a pinned v0.2.3 image are supported. For other edits, older schemas, external databases or custom service layouts use the [manual procedure](imp-upgrade-manual.md).
+
+## Schema checks before downtime
+
+The script reads PostgreSQL metadata in a read-only transaction using the running API and its database role. It compares all mapped tables, column types, nullability and required primary, unique and foreign keys with the installed version. On v0.2.3 it checks the permissions needed for the two forecast tables and schema creation, and rejects partial forecast migrations. On RC3 and newer it also verifies migration history. The check runs again immediately before stopping writers.
+
+The September migrations allowed a nullable `actions.correction_applied` and used `text` for `system_errors.error_message`. Both layouts are supported. Leave existing rows and policy assignments intact. If another difference is reported, review the installation and rehearse recovery on a copy. Avoid running historical SQL files by hand.
 
 ## What happens automatically
 

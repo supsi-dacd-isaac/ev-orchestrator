@@ -30,7 +30,7 @@ services:
       retries: 5
 
   orchestrator:
-    image: ghcr.io/supsi-dacd-isaac/ev-orchestrator:${EV_ORCHESTRATOR_TAG:-latest}
+    image: ghcr.io/supsi-dacd-isaac/ev-orchestrator:${EV_ORCHESTRATOR_TAG:?Set EV_ORCHESTRATOR_TAG to the approved release}
     restart: unless-stopped
     env_file:
       - .env
@@ -54,7 +54,7 @@ services:
       start_period: 10s
 
   celery_worker: &forecast_worker
-    image: ghcr.io/supsi-dacd-isaac/ev-orchestrator:${EV_ORCHESTRATOR_TAG:-latest}
+    image: ghcr.io/supsi-dacd-isaac/ev-orchestrator:${EV_ORCHESTRATOR_TAG:?Set EV_ORCHESTRATOR_TAG to the approved release}
     restart: unless-stopped
     command: >
       celery -A app.celery_apps.worker.celery_app worker -l INFO --concurrency=2 -Q celery
@@ -85,7 +85,7 @@ services:
       celery -A app.celery_apps.worker.celery_app worker -l INFO --concurrency=1 -Q forecast_training
 
   celery_beat:
-    image: ghcr.io/supsi-dacd-isaac/ev-orchestrator:${EV_ORCHESTRATOR_TAG:-latest}
+    image: ghcr.io/supsi-dacd-isaac/ev-orchestrator:${EV_ORCHESTRATOR_TAG:?Set EV_ORCHESTRATOR_TAG to the approved release}
     restart: unless-stopped
     command: >
       celery -A app.celery_apps.scheduler.scheduler_app worker --beat -l INFO -Q scheduler

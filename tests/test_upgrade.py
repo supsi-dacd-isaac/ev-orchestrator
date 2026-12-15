@@ -8,7 +8,7 @@ import pytest
 
 from scripts import upgrade as u
 
-TAG = "v0.3.0-rc.3"
+TAG = "v0.3.0-rc.4"
 
 
 @pytest.mark.parametrize("tag", ["latest", "", "v0.3", "v0.3.0-rc.2", "v0.3.0/../main", TAG])
@@ -104,6 +104,7 @@ def test_failure_restarts_old_only_before_migration(monkeypatch, tmp_path, phase
 
     monkeypatch.setattr(u, "docker", docker)
     monkeypatch.setattr(u, "pin_image", lambda _: "target")
+    monkeypatch.setattr(u, "check_source", lambda *args: actions.append("preflight"))
     monkeypatch.setattr(u, "queues", lambda _: ["celery", "scheduler"])
     monkeypatch.setattr(u, "inventory", lambda _: {})
     monkeypatch.setattr(tool, "running", lambda: tool.old)
@@ -113,9 +114,42 @@ def test_failure_restarts_old_only_before_migration(monkeypatch, tmp_path, phase
     monkeypatch.setattr(tool, "up", lambda *args: fail("startup"))
     with pytest.raises(u.Stop, match="injected"):
         tool.apply()
+    assert actions.index("preflight") < actions.index("pause")
     if phase == "startup":
         assert actions[-1] == "stop" and "start" not in actions
         assert u.FILE.read_bytes() == tool.files[u.FILE]
     else:
         assert actions[-1] == "start"
         assert all(p.read_bytes() == content for p, content in tool.originals.items())
+
+
+def test_new_template_requires_a_tag_and_rc3_can_upgrade():
+    current = u.FILE.read_bytes()
+    assert b":-latest" not in current
+    assert b"EV_ORCHESTRATOR_TAG:?" in current
+    previous = current.replace(b":?Set EV_ORCHESTRATOR_TAG to the approved release", b":-latest")
+    assert u.replacement(previous.decode(), current.decode(), False) == current
+
+
+def test_read_only_probe_runs_in_installed_api_and_rejects_drift(monkeypatch):
+    def docker(*args, data, timeout):
+        assert args == ("exec", "-i", "api", "python", "-B", "-")
+        compile(data, "probe", "exec")
+        assert b"SET TRANSACTION READ ONLY" in data
+        assert b"inspect_source(True)" in data
+        return '["missing pilot.policy_signals"]'
+
+    monkeypatch.setattr(u, "docker", docker)
+    with pytest.raises(u.Stop, match="missing pilot.policy_signals"):
+        u.check_source("api", True)
+
+
+def test_release_publishes_only_the_requested_tag():
+    import yaml
+
+    workflow = yaml.safe_load(Path(".github/workflows/publish-docker.yml").read_text())
+    steps = workflow["jobs"]["build-and-push"]["steps"]
+    meta = next(step["with"] for step in steps if step.get("id") == "meta")
+    assert meta["flavor"] == "latest=false"
+    assert meta["tags"].strip() == "type=raw,value=${{ github.event.release.tag_name }}"
+    assert steps[-1]["with"]["tags"] == "${{ steps.meta.outputs.tags }}"

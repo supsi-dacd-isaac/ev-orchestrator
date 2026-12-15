@@ -535,7 +535,7 @@ wheels = [
 
 [[package]]
 name = "ev-orchestrator"
-version = "0.3.0rc3"
+version = "0.3.0rc4"
 source = { virtual = "." }
 dependencies = [
     { name = "bcrypt" },
