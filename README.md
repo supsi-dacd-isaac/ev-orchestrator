@@ -39,7 +39,7 @@ docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:v0.3.0-rc.4
 - Deploy (pull GHCR image, `.env`): [`docker-compose-deployment.yml`](docker-compose-deployment.yml)
 - Local (build from source, `.env.local`): [`docker-compose.yml`](docker-compose.yml)
 
-**Upgrading from v0.2.3?** Use the [single-command IMP upgrade](docs/imp-upgrade.md) for automatic backup, migration and verification, or follow the [manual upgrade and recovery guide](docs/imp-upgrade-manual.md).
+**Upgrading an existing installation?** Follow the [IMP upgrade guide](docs/imp-upgrade.md). Run `python3 upgrade.py latest --check` to check for a stable release and `python3 upgrade.py latest` to review and confirm the upgrade. The script resolves the exact GitHub version and pins it in `.env`. You can also specify an exact release tag or follow the [manual upgrade and recovery guide](docs/imp-upgrade-manual.md).
 
 ### Fresh installation
 

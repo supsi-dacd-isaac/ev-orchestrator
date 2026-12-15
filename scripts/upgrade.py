@@ -58,8 +58,8 @@ def docker(*args, data=None, source=None, dest=None, timeout=120, tag=None):
 
 
 def version(tag):
-    m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-rc\.([1-9]\d*))?", tag)
-    require(m, "Specify an exact release tag, for example v0.3.0. Never use latest.")
+    m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-rc\.([1-9]\d*))?", tag, re.ASCII)
+    require(m, "Expected a versioned release tag such as v0.3.0.")
     return (*map(int, m.groups()[:3]), int(m[4]) if m[4] else float("inf"))
 
 
@@ -71,14 +71,36 @@ def fetch(url):
         raise Stop("Cannot fetch the release. Check the published tag and GitHub access.") from error
 
 
-def template(tag, allow_rc):
-    require(version(tag) >= version("v0.3.0-rc.4"), "This upgrade requires RC4 or newer.")
-    require(allow_rc or "-rc." not in tag, "Pre-release. Use --allow-rc only for isolated tests.")
-    meta = json.loads(fetch(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}"))
+def resolve_tag(requested, allow_rc):
+    """Resolve once so every subsequent step uses the same published version."""
+    latest = requested == "latest"
+    candidate = not latest and "-rc." in requested
+    if not latest:
+        require(version(requested) >= version("v0.3.0-rc.4"), "This upgrade requires RC4 or newer.")
+        require(allow_rc or not candidate, "Pre-release. Use --allow-rc only for isolated tests.")
+    endpoint = "latest" if latest else f"tags/{requested}"
+    try:
+        meta = json.loads(fetch(f"https://api.github.com/repos/{REPO}/releases/{endpoint}"))
+    except ValueError as error:
+        raise Stop("Cannot read GitHub release metadata.") from error
     require(
-        meta["tag_name"] == tag and not meta["draft"] and meta["prerelease"] == ("-rc." in tag),
+        isinstance(meta, dict)
+        and isinstance(meta.get("tag_name"), str)
+        and meta.get("draft") is False
+        and meta.get("prerelease") is candidate,
         "Unexpected release metadata.",
     )
+    tag = meta["tag_name"]
+    if latest:
+        require("-rc." not in tag, "Expected a stable release from GitHub.")
+        version(tag)
+    else:
+        require(tag == requested, "Unexpected release metadata.")
+    return tag
+
+
+def template(tag):
+    require(version(tag) >= version("v0.3.0-rc.4"), "This upgrade requires RC4 or newer.")
     raw = fetch(f"https://raw.githubusercontent.com/{REPO}/{tag}/{FILE}")
     require(
         hashlib.sha256(raw).hexdigest() == TEMPLATE,
@@ -110,6 +132,7 @@ def replacement(current, target, legacy):
 
 
 def pin(raw, tag):
+    version(tag)  # Reject symbolic references even if a caller missed resolution.
     text = raw.decode()
     key = "EV_ORCHESTRATOR_TAG"
     assignment = re.compile(rf"(?m)^[ \t]*(?:export[ \t]+)?{key}[ \t]*=[^\r\n]*")
@@ -421,7 +444,7 @@ def wait_for_queues(worker, expected):
 
 
 class Upgrade:
-    def __init__(self, tag, target):
+    def __init__(self, tag):
         self.tag = tag
         self.project, self.overrides = discover()
         self.originals = {p: p.read_bytes() for p in [ENV, FILE, *self.overrides]}
@@ -435,26 +458,30 @@ class Upgrade:
         self.current = (image["Config"].get("Labels") or {}).get("org.opencontainers.image.version", "")
         legacy = self.current == "v0.2.3"
         require(
-            self.digests
-            and (legacy or version(self.current) >= version("v0.3.0-rc.3"))
-            and version(self.current) <= version(tag),
-            "Unsupported source image or downgrade.",
+            self.digests and (legacy or version(self.current) >= version("v0.3.0-rc.3")),
+            "Unsupported source image.",
         )
+        print(f"Project {self.project} in {Path.cwd()}: {self.current} -> {tag}", flush=True)
+        require(version(self.current) <= version(tag), "Installed version is newer. Downgrades are disabled.")
         self.apps = OLD_APPS if legacy else APPS
         require(
             set(self.old) == {*self.apps, "db", "redis"}
             and all(self.old[s]["Image"] == self.previous for s in self.apps),
             "Mixed images or extra services. Review the running installation.",
         )
+        self.backup = None
+
+    def prepare(self):
+        legacy = self.current == "v0.2.3"
+        target = template(self.tag)
         self.files = {
-            ENV: pin(self.originals[ENV], tag),
+            ENV: pin(self.originals[ENV], self.tag),
             FILE: replacement(self.originals[FILE].decode(), target, legacy),
         }
         self.check_config()
         check_source(self.old[API]["Id"], legacy)
         self.before = inventory(self.db)
         require(self.before["owners"], "Empty installation. Check the project and database.")
-        self.backup = None
 
     def compose(self, *args, preview=False, timeout=120):
         flags = [
@@ -744,7 +771,7 @@ class Upgrade:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tag", help="Exact published target tag")
+    parser.add_argument("tag", help="latest for the current stable GitHub release, or an exact published tag")
     parser.add_argument("--check", action="store_true", help="Inspect only, no pull, stop or changes")
     parser.add_argument("--allow-rc", action="store_true", help="Allow a release candidate for testing")
     args = parser.parse_args()
@@ -752,14 +779,21 @@ def main():
     lock = os.open(".", os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        upgrade = Upgrade(args.tag, template(args.tag, args.allow_rc))
-        print(f"Project {upgrade.project} in {Path.cwd()}: {upgrade.current} -> {args.tag}")
+        tag = resolve_tag(args.tag, args.allow_rc)
+        if args.tag == "latest":
+            print(f"Latest stable release on GitHub: {tag}", flush=True)
+        upgrade = Upgrade(tag)
+        # v0.2.3 predates the deployment template and three-queue verification below.
+        if upgrade.current == tag == "v0.2.3":
+            print("Already running the latest stable release. No changes.")
+            return
+        upgrade.prepare()
         print("Compose files:", ", ".join(p.name for p in [FILE, *upgrade.overrides]))
         print(
             "Current inventory:",
             ", ".join(f"{n} {k}" for k, n in upgrade.before.items() if isinstance(n, int)),
         )
-        if upgrade.current == args.tag:
+        if upgrade.current == tag:
             upgrade.verify(upgrade.previous)
             print("Already installed and verified. No changes.")
             return

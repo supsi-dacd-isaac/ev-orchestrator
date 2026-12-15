@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,11 +12,11 @@ from scripts import upgrade as u
 TAG = "v0.3.0-rc.4"
 
 
-@pytest.mark.parametrize("tag", ["latest", "", "v0.3", "v0.3.0-rc.2", "v0.3.0/../main", TAG])
+@pytest.mark.parametrize("tag", ["", "v0.3", "v0.3.0-rc.2", "v0.3.0/../main", TAG])
 def test_reject_unapproved_targets_before_network(tag, monkeypatch):
     monkeypatch.setattr(u, "fetch", lambda url: pytest.fail("unexpected network request"))
     with pytest.raises(u.Stop):
-        u.template(tag, False)
+        u.resolve_tag(tag, False)
 
 
 def test_check_release_metadata_and_pinned_template(monkeypatch):
@@ -27,13 +28,14 @@ def test_check_release_metadata_and_pinned_template(monkeypatch):
         return json.dumps(meta).encode() if "api.github.com" in url else raw
 
     monkeypatch.setattr(u, "fetch", fetch)
-    assert u.template(tag, False) == raw.decode()
+    assert u.resolve_tag(tag, False) == tag
+    assert u.template(tag) == raw.decode()
     raw += b"# unexpected change"
     with pytest.raises(u.Stop, match="different template"):
-        u.template(tag, False)
+        u.template(tag)
     meta["prerelease"] = True
     with pytest.raises(u.Stop, match="metadata"):
-        u.template(tag, False)
+        u.resolve_tag(tag, False)
 
 
 def test_preserve_ports_and_reject_custom_template(monkeypatch):
@@ -153,3 +155,120 @@ def test_release_publishes_only_the_requested_tag():
     assert meta["flavor"] == "latest=false"
     assert meta["tags"].strip() == "type=raw,value=${{ github.event.release.tag_name }}"
     assert steps[-1]["with"]["tags"] == "${{ steps.meta.outputs.tags }}"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        b"not JSON",
+        b"null",
+        b"{}",
+        b'{"tag_name":"v0.3.0","prerelease":false}',
+        b'{"tag_name":"v0.3.0","draft":true,"prerelease":false}',
+        b'{"tag_name":"v0.3.0","draft":false,"prerelease":true}',
+        b'{"tag_name":"v0.3.0-rc.4","draft":false,"prerelease":false}',
+        b'{"tag_name":"latest","draft":false,"prerelease":false}',
+        b'{"tag_name":"v0.3.0/../main","draft":false,"prerelease":false}',
+    ],
+)
+def test_latest_rejects_invalid_release_even_with_allow_rc(monkeypatch, response):
+    monkeypatch.setattr(u, "fetch", lambda url: response)
+    with pytest.raises(u.Stop):
+        u.resolve_tag("latest", True)
+
+
+def test_exact_candidate_still_requires_matching_tag(monkeypatch):
+    def fetch(url):
+        assert "/releases/tags/" in url
+        return json.dumps({"tag_name": TAG, "draft": False, "prerelease": True}).encode()
+
+    monkeypatch.setattr(u, "fetch", fetch)
+    assert u.resolve_tag(TAG, True) == TAG
+    with pytest.raises(u.Stop, match="metadata"):
+        u.resolve_tag("v0.3.0-rc.5", True)
+
+
+def test_never_pin_a_symbolic_tag():
+    with pytest.raises(u.Stop):
+        u.pin(b"", "latest")
+
+
+@pytest.fixture
+def installation(tmp_path, monkeypatch):
+    """Exercise the real CLI, version checks and file preparation without a Docker daemon."""
+    template = u.FILE.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    u.FILE.write_bytes(template)
+    u.ENV.write_bytes(b"EXAMPLE=1\n")
+    monkeypatch.setattr(u, "discover", lambda: ("example", []))
+    monkeypatch.setattr(u.Upgrade, "check_config", lambda self: None)
+    monkeypatch.setattr(u, "check_source", lambda api, legacy: None)
+    monkeypatch.setattr(u, "inventory", lambda db: {"owners": 1})
+    monkeypatch.setattr(u.os, "umask", lambda mode: None)
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("unexpected prompt"))
+    monkeypatch.setattr(u.Upgrade, "apply", lambda self: pytest.fail("unexpected upgrade"))
+
+    def configure(current, target, *args):
+        requests = []
+
+        def fetch(url):
+            requests.append(url)
+            if url == f"https://api.github.com/repos/{u.REPO}/releases/latest":
+                return json.dumps({"tag_name": target, "prerelease": False, "draft": False}).encode()
+            assert url == f"https://raw.githubusercontent.com/{u.REPO}/{target}/{u.FILE}"
+            return template
+
+        def docker(*args):
+            assert args == ("image", "inspect", "local-image")
+            labels = {"org.opencontainers.image.version": current}
+            return json.dumps([{"RepoDigests": [u.IMAGE + "@sha256:" + "1" * 64], "Config": {"Labels": labels}}])
+
+        legacy = current == "v0.2.3"
+        if legacy:
+            u.FILE.write_bytes(b"legacy template")
+            monkeypatch.setattr(u, "OLD", hashlib.sha256(u.FILE.read_bytes()).hexdigest())
+        apps = u.OLD_APPS if legacy else u.APPS
+        containers = {s: {"Id": s, "Image": "local-image"} for s in (*apps, "db", "redis")}
+        monkeypatch.setattr(u.Upgrade, "running", lambda self: containers)
+        monkeypatch.setattr(u, "fetch", fetch)
+        monkeypatch.setattr(u, "docker", docker)
+        monkeypatch.setattr(sys, "argv", ["upgrade.py", "latest", *args])
+        return requests
+
+    return configure
+
+
+@pytest.mark.parametrize("mode", ["check", "cancel", "apply"])
+def test_latest_uses_one_resolved_tag(installation, monkeypatch, capsys, mode):
+    requests = installation("v0.2.3", "v0.3.0", *(["--check"] if mode == "check" else []))
+    applied = []
+    if mode != "check":
+        monkeypatch.setattr("builtins.input", lambda prompt: "UPGRADE" if mode == "apply" else "no")
+    monkeypatch.setattr(u.Upgrade, "apply", lambda self: applied.append((self.tag, self.files[u.ENV])))
+    u.main()
+    assert "v0.2.3 -> v0.3.0" in capsys.readouterr().out
+    assert len(requests) == 2
+    assert applied == ([("v0.3.0", b"EXAMPLE=1\nEV_ORCHESTRATOR_TAG=v0.3.0\n")] if mode == "apply" else [])
+    assert u.ENV.read_bytes() == b"EXAMPLE=1\n"
+
+
+def test_latest_on_legacy_before_stable_release(installation, capsys):
+    requests = installation("v0.2.3", "v0.2.3")
+    u.main()
+    assert "Already running" in capsys.readouterr().out
+    assert len(requests) == 1
+
+
+def test_latest_on_current_release_verifies_without_upgrade(installation, monkeypatch):
+    installation("v0.3.0", "v0.3.0", "--check")
+    verified = []
+    monkeypatch.setattr(u.Upgrade, "verify", lambda self, image: verified.append(image))
+    u.main()
+    assert verified == ["local-image"]
+
+
+def test_latest_never_downgrades(installation):
+    requests = installation(TAG, "v0.2.3")
+    with pytest.raises(u.Stop, match="Downgrades"):
+        u.main()
+    assert len(requests) == 1

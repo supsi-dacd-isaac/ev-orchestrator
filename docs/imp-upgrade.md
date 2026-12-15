@@ -4,16 +4,30 @@ Choose the **automatic upgrade** below or follow the [manual procedure](imp-upgr
 
 ## Automatic upgrade
 
-1. From the approved release, save [upgrade.py](../scripts/upgrade.py) in the **running deployment directory** beside `.env` and `docker-compose-deployment.yml`. On GitHub use **Download raw file**. Leave both existing files in place.
-2. Before scheduling downtime, run `python3 upgrade.py v0.3.0 --check` with the approved published tag. This checks the running installation without pulling the image, changing deployment files or stopping services. Resolve any reported differences first.
-3. During the maintenance window, pause external callers. Run the following command with the approved release tag. Check the project and data counts, then type `UPGRADE` once.
+1. Save [upgrade.py](../scripts/upgrade.py) in the **running deployment directory** beside `.env` and `docker-compose-deployment.yml`. On GitHub choose **Download raw file**. Leave both existing files in place. The script bundled with RC4 only accepts exact tags. Use the updated script for `latest`.
+2. Before scheduling downtime, check the installed version and the latest stable GitHub release.
 
    ```bash
-   python3 upgrade.py v0.3.0
+   python3 upgrade.py latest --check
    ```
 
-   **Example only.** Use this tag only after the stable release is published and approved. For an isolated rehearsal with the current candidate use `python3 upgrade.py v0.3.0-rc.4 --allow-rc --check` first, then repeat without `--check` on the test host.
+   If an upgrade is available, the script checks compatibility without pulling an image, changing files or stopping services. Resolve any reported differences first. If the installed version matches the stable release, no upgrade is needed.
+3. During the maintenance window, pause external callers and run the upgrade.
+
+   ```bash
+   python3 upgrade.py latest
+   ```
+
+   Verify the displayed project, installed version, target version and data counts. Type `UPGRADE` once to proceed. Any other response cancels the upgrade.
 4. After the success message, sign in with your usual account, check the pilots and schedules, then resume callers. Keep a protected off-host copy of the printed backup directory.
+
+### Choosing a release
+
+`latest` looks up the release marked **Latest** on GitHub once per invocation. It excludes drafts and pre-releases, even with `--allow-rc`. The script uses that exact version for the Compose file and image and saves it in `EV_ORCHESTRATOR_TAG` in `.env` on upgrade. The Docker tag `:latest` is independent and stays unchanged. The script refuses downgrades and stops if GitHub cannot confirm the release.
+
+The stable version can change between the check and the maintenance window. To install exactly what you reviewed, use the version printed by the check, for example `python3 upgrade.py v0.3.0` once that release has been published and approved. If the script reports a different deployment template, download the matching script from the selected release and repeat the check.
+
+For an isolated rehearsal with a pre-release, use `python3 upgrade.py v0.3.0-rc.4 --allow-rc --check` first, then repeat without `--check` on the test host.
 
 ## Before starting
 
