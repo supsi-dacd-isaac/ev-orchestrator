@@ -30,7 +30,9 @@ Other docs: [`CONFIGURATION.md`](CONFIGURATION.md) (what is a secret vs configur
 
 ## Docker image and deployment
 
-Each published release pushes only its versioned image to GitHub Container Registry. Stable releases and pre-releases leave the existing `latest` tag unchanged. Use the image and deployment file from the same release.
+Each release publishes a versioned image to GitHub Container Registry. Maintainers can [update the Docker `latest` tag](.github/workflows/promote-docker-latest.yml) from Actions on `main` using the latest stable GitHub release tag and the manifest digest from its publish run. This reuses the existing image and excludes pre-releases. Pin the version and use the matching Compose file for deployment.
+
+**Upgrading from v0.2.3?** The old Compose file uses the moving `:latest` tag. Run the [upgrade procedure](docs/imp-upgrade.md) before pulling or recreating application containers. The new version needs a training worker and shared storage.
 
 ```bash
 docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:v0.3.0

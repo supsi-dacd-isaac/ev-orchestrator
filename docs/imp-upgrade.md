@@ -23,7 +23,7 @@ Choose the **automatic upgrade** below or follow the [manual procedure](imp-upgr
 
 ### Choosing a release
 
-`latest` looks up the release marked **Latest** on GitHub once per invocation. It excludes drafts and pre-releases, even with `--allow-rc`. The script uses that exact version for the Compose file and image and saves it in `EV_ORCHESTRATOR_TAG` in `.env` on upgrade. The Docker tag `:latest` is independent and stays unchanged. The script refuses downgrades and stops if GitHub cannot confirm the release.
+`latest` looks up the release marked **Latest** on GitHub once per invocation. It excludes drafts and pre-releases, even with `--allow-rc`. The script uses that exact version for the Compose file and image and saves it in `EV_ORCHESTRATOR_TAG` in `.env` on upgrade. The Docker tag `:latest` can move independently. The script always uses the exact release tag. If your v0.2.3 Compose file still uses `:latest`, leave the stack running and let the upgrade script handle the image and Compose changes together. The script refuses downgrades and stops if GitHub cannot confirm the release.
 
 The stable version can change between the check and the maintenance window. To install exactly what you reviewed, use the version printed by the check, for example `python3 upgrade.py v0.3.0`. If the script reports a different deployment template, download the matching script from the selected release and repeat the check.
 

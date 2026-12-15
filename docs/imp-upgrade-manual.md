@@ -31,7 +31,7 @@ docker image inspect "$previous" --format '{{json .RepoDigests}} {{index .Config
 docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{range .Mounts}}{{.Name}} {{.Destination}} {{end}}' "$(evcompose ps -q db)" "$worker"
 ```
 
-Record the actual image digest. The v0.2.3 deployment file used `latest`. Publishing a new version now leaves that tag untouched. Always pin the approved version in the new file. Preserve the old image locally and retain registry access. Record enabled forecast jobs, pilot and charger counts and current policy assignments. Save custom override files and any separately managed models or weights alongside the backups. Restrict access to the backup directory and move a protected copy off host.
+Record the actual image digest. The v0.2.3 deployment file uses `:latest`, which can now point to a newer image. Do not pull or recreate the application services with the old file. For rollback, use the saved digest. Always pin the approved version in the new file. Preserve the old image locally and retain registry access. Record enabled forecast jobs, pilot and charger counts and current policy assignments. Save custom override files and any separately managed models or weights alongside the backups. Restrict access to the backup directory and move a protected copy off host.
 
 ```bash
 backup=$(mktemp -d "$HOME/ev-before-upgrade.XXXXXXXX")
