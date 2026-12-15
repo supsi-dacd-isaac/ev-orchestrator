@@ -39,7 +39,7 @@ docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:latest
 - Deploy (pull GHCR image, `.env`): [`docker-compose-deployment.yml`](docker-compose-deployment.yml)
 - Local (build from source, `.env.local`): [`docker-compose.yml`](docker-compose.yml)
 
-**Upgrading from v0.2.3?** Follow the [IMP upgrade and rollback guide](docs/imp-upgrade.md) before changing images. Preserve the existing project, secrets and volumes. Use the release Compose file so workers wait for automatic database migration.
+**Upgrading from v0.2.3?** Use the [single-command IMP upgrade](docs/imp-upgrade.md) for automatic backup, migration and verification, or follow the [manual upgrade and recovery guide](docs/imp-upgrade-manual.md).
 
 For a fresh installation:
 

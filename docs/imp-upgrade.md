@@ -1,114 +1,30 @@
-# IMP operator guide for upgrading EV Orchestrator from v0.2.3
+# Upgrade EV Orchestrator at IMP
 
-Use this procedure for an existing PostgreSQL 16 installation with Docker Compose v2 and the published GHCR image. **v0.3.0-rc.3 is for validation only.** For production, wait for approval and use the exact stable tag and Compose file from that release. Schedule a maintenance window. Keep clients paused until the checks pass.
+Choose the **automatic upgrade** below or follow the [manual procedure](imp-upgrade-manual.md). Both keep the existing pilots, sessions, credentials and policy assignments.
 
-## What changes
+## Automatic upgrade
 
-- Keep the existing PostgreSQL database, Redis service, pilot data, policies, ports, project name, volumes and private `.env`. Preserve `AUTH_SECRET_KEY` and `EV_SECRETS_KEY` exactly. Replacing the latter prevents decryption of stored pilot credentials. No new application secret or host Python installation is required.
-- Replace the old deployment template with the [file from the selected release](../docker-compose-deployment.yml), merging local overrides. Changing only the tag in the v0.2.3 file misses the training worker, queue routing, shared storage and startup order.
-- The API automatically migrates the database before serving requests. No SQL files, database reset or pilot re-registration are required. The database role must own the affected tables and have CREATE access in the current schema `public`. For separate migration credentials see [custom service managers](forecasters/deployment.md#upgrade-checklist-for-the-installation-team).
-- `REST_TIMEOUT_SECONDS` is optional. If absent, the external policy REST client uses 120 seconds per HTTP phase. An explicit value such as 60 still applies. Demand and generation forecasts run in parallel when both are required. Check client and proxy deadlines separately. This setting does not change the 30-second on-demand EV forecast wait.
-- Timestral alone requires [separate CPU weights](forecasters/deployment.md#optional-cpu-checkpoints). No weights are needed for existing ANN policies, sim, reg or reg_prob.
+1. Save [upgrade.py](../scripts/upgrade.py) in the **running deployment directory** beside `.env` and `docker-compose-deployment.yml`. On GitHub use **Download raw file**. Leave both existing files in place.
+2. During the maintenance window, pause external callers. Run the following command with the approved release tag. Check the project and data counts, then type `UPGRADE` once.
 
-## 1. Identify the running installation
+   ```bash
+   python3 upgrade.py v0.3.0
+   ```
 
-Use Bash in the existing deployment directory. Use the same project name, overrides and Docker context for every command. Adapt the function if the site already uses `-p` or additional `-f` files. Stop if the service list, image revision or mounted volumes do not match the installation you intend to upgrade. Check available disk space for both images and the backup.
+   **Example only.** Use this tag only after the stable release is published and approved. For an isolated rehearsal with the current candidate use `python3 upgrade.py v0.3.0-rc.3 --allow-rc`. Add `--check` to inspect the installation without pulling an image, stopping services or writing files.
+3. After the success message, sign in with your usual account, check the pilots and schedules, then resume callers. Keep a protected off-host copy of the printed backup directory.
 
-```bash
-set -euo pipefail
-umask 077
-evcompose() { docker compose --env-file .env -f docker-compose-deployment.yml "$@"; }
-evcompose ps
-api=$(evcompose ps -q orchestrator)
-worker=$(evcompose ps -q celery_worker)
-previous=$(docker inspect --format '{{.Image}}' "$api")
-test "$previous" = "$(docker inspect --format '{{.Image}}' "$worker")"
-docker image inspect "$previous" --format '{{json .RepoDigests}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
-docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{range .Mounts}}{{.Name}} {{.Destination}} {{end}}' "$(evcompose ps -q db)" "$worker"
-```
+## Before starting
 
-Record the actual image digest. The old template used a moving `latest` tag. Preserve the old image locally and retain registry access. Record enabled forecast jobs, pilot and charger counts and current policy assignments. Save custom override files and any separately managed models or weights alongside the backups. Restrict access to the backup directory and move a protected copy off host.
+Use the local Linux Docker host, Python 3.9 or newer and recent Docker Compose v2. No pip packages, Git checkout or SQL commands are required. Allow access to GitHub and GHCR. Reserve space for the new image, a backup and a temporary database restore. Keep your own backups of external weights and configuration files.
 
-```bash
-backup=$(mktemp -d "$HOME/ev-before-upgrade.XXXXXXXX")
-cp -p .env docker-compose-deployment.yml "$backup/"
-docker image inspect "$previous" --format '{{json .RepoDigests}}' > "$backup/images.json"
-printf '%s\n' "$previous" > "$backup/image-id"
-```
+The script supports the standard v0.2.3 deployment and the matching template from RC3 onward. It discovers the running project and compatible Compose overrides in the same directory. Simple host port changes and a pinned v0.2.3 image are supported. For other edits, older schemas, external databases or custom service layouts use the [manual procedure](imp-upgrade-manual.md).
 
-## 2. Pause writes and back up
+## What happens automatically
 
-Pause incoming events, integrations and scheduled callers. Stop the scheduler and API, then wait for in-flight work and queued jobs to drain. Include any custom workers. Keep PostgreSQL and Redis available. Never run `down -v` or prune volumes.
+- The script checks the published release, configuration, volumes and image. It stops application writers and waits for pending work. PostgreSQL and Redis stay running.
+- It saves the original files, image identifiers, database and forecast artifacts in a private `~/ev-before-upgrade.*` directory. It verifies checksums and restores the dump in an isolated temporary PostgreSQL container.
+- It installs the matching Compose template, sets `EV_ORCHESTRATOR_TAG` in `.env`, starts the API and checks migrations and data counts before starting the workers and scheduler. It checks all three queues. Repeating the same command on the upgraded stack verifies the installation.
+- Existing schedules are preserved. Legacy forecasting models can refit on first use. Review the [forecast changes](imp-upgrade-manual.md#4-verify-and-resume) before using scheduled predictions.
 
-```bash
-evcompose stop -t 120 celery_beat orchestrator
-evcompose exec -T celery_worker celery -A app.celery_apps.worker.celery_app inspect active -t 5
-evcompose exec -T celery_worker celery -A app.celery_apps.worker.celery_app inspect reserved -t 5
-```
-
-Once the worker reports no work and the queues are empty, continue in the same shell.
-
-```bash
-evcompose stop -t 120 celery_worker
-evcompose exec -T db sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup/database.dump"
-evcompose exec -T db pg_restore --list < "$backup/database.dump" > "$backup/contents.txt"
-docker run --rm --network none --volumes-from "$worker:ro" "$previous" \
-  tar -czf - -C /app/app/services/ev_forecast/artifacts . > "$backup/artifacts.tgz"
-tar -tzf "$backup/artifacts.tgz" > "$backup/artifacts.txt"
-(cd "$backup" && sha256sum database.dump artifacts.tgz > SHA256SUMS && sha256sum -c SHA256SUMS)
-```
-
-Check that the archive contains the expected tables and files. Rehearse the restore on an isolated database with no external integrations before the production change. Archive listings alone do not prove recoverability.
-
-## 3. Install the release
-
-Put the chosen release's deployment file in the same directory. Reapply local network restrictions, proxy and storage overrides. Keep PostgreSQL and Redis private. Preserve the existing `pg_data` and `forecast_artifacts` mounts. Share the writable artifact volume with the API and both workers. In the existing `.env`, set **one** `EV_ORCHESTRATOR_TAG` entry to the approved tag. For an isolated RC rehearsal use `EV_ORCHESTRATOR_TAG=v0.3.0-rc.3`. Check for shell overrides.
-
-```bash
-evcompose config --quiet
-evcompose config --images
-evcompose pull orchestrator celery_worker forecast_training celery_beat
-evcompose up -d --wait --wait-timeout 180 db redis orchestrator
-evcompose exec -T orchestrator python -m app.db.migrate --check
-```
-
-Expect `EV schema revision 2 OK` for RC.3. Verify the original database and volume names, existing pilots, policy assignments and job settings before starting workers. An empty pilot list on an existing installation is a stop condition. Check the project and mounts before proceeding.
-
-## 4. Verify and resume
-
-```bash
-evcompose up -d --wait --wait-timeout 180 celery_worker forecast_training
-evcompose ps
-curl -fsS http://127.0.0.1:8000/health
-evcompose exec -T celery_worker celery -A app.celery_apps.worker.celery_app inspect active_queues -t 5
-```
-
-Use the site's API address if different. Expect HTTP 200 and `{"status":"OK"}`. Allow workers to finish booting and verify that one consumes `celery` and one consumes `forecast_training`. Log in using an existing account. Check `GET /db/pilots` and `GET /db/chargers`. For a pilot with a forecast job, check [management and published results](forecasters/api.md). Avoid sending synthetic charging events to a live pilot.
-
-The upgrade preserves existing job settings and historical points. It does not retrain models during startup. A legacy job may refit on first use. Before resuming scheduled predictions, [train and validate](forecasters/training.md) models that used instantaneous occupancy or start-labelled energy. New timestamps mark the end of each interval. For a 15-minute point at 14:00, occupancy is the time-weighted mean and energy is the kWh delivered from 13:45 to 14:00. Validate on a test pilot first. Existing RL policy assignments are independent of forecast model training.
-
-```bash
-evcompose up -d --wait --wait-timeout 180 celery_beat
-evcompose ps
-```
-
-Resume callers. Check the next expected event, policy response and scheduled forecast where enabled. Retain the backup through the observation period.
-
-## 5. Failure and rollback
-
-If startup fails, keep callers paused and workers stopped. Inspect `evcompose logs --tail 100 orchestrator db` locally and redact secrets before sharing. A failed migration transaction rolls back all its pending changes. A later failure can occur after commit. The API waits up to 30 seconds for a database lock. Check blocking writers, ownership, schema and image version before retrying. Do not edit migration history or run old SQL scripts. A restart skips recorded revisions and checks their hashes.
-
-For application rollback, stop all new application services, preserve the current database and artifacts, and reconcile any writes received after the backup before switching back. There is no automatic downgrade. Restore to **new, empty** storage first. Never overwrite the running database or merge model directories.
-
-```bash
-evcompose stop -t 120 celery_beat forecast_training celery_worker orchestrator
-(cd "$backup" && sha256sum -c SHA256SUMS)
-# Set RESTORE_DB_CONTAINER and RESTORE_ARTIFACT_VOLUME to isolated recovery resources.
-# Use PostgreSQL 16 with the original owner and an empty database already created.
-docker exec -i "${RESTORE_DB_CONTAINER:?}" sh -c \
-  'pg_restore --exit-on-error -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$backup/database.dump"
-docker run --rm -i --network none -v "${RESTORE_ARTIFACT_VOLUME:?}:/restore" \
-  "$(cat "$backup/image-id")" tar -xzf - -C /restore < "$backup/artifacts.tgz"
-```
-
-Restore the saved Compose file, overrides and private settings in the recovery environment. Pin **all three** old application services to the original registry digest recorded in `images.json`. The v0.2.3 template ignores `EV_ORCHESTRATOR_TAG`. Point it at the recovered PostgreSQL and artifact volumes and an isolated broker. Verify health, authentication, row counts and policy assignments before routing clients back. Keep only one scheduler running. Do not replay charging events without reconciling them with the site operator.
+**If a check fails**, keep clients paused and read the message. A backup failure triggers a restart of the original services. Once migration starts, the script stops the application on failure and preserves the database and backup. Follow [recovery instructions](imp-upgrade-manual.md#5-failure-and-rollback) before resuming traffic.
