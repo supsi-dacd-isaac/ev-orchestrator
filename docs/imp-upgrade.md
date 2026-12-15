@@ -4,7 +4,7 @@ Choose the **automatic upgrade** below or follow the [manual procedure](imp-upgr
 
 ## Automatic upgrade
 
-1. Save [upgrade.py](../scripts/upgrade.py) in the **running deployment directory** beside `.env` and `docker-compose-deployment.yml`. On GitHub choose **Download raw file**. Leave both existing files in place. The script bundled with RC4 only accepts exact tags. Use the updated script for `latest`.
+1. Save [upgrade.py](../scripts/upgrade.py) in the **running deployment directory** beside `.env` and `docker-compose-deployment.yml`. On GitHub choose **Download raw file**. Leave both existing files in place. Use the script from v0.3.0 or later for `latest`.
 2. Before scheduling downtime, check the installed version and the latest stable GitHub release.
 
    ```bash
@@ -25,9 +25,9 @@ Choose the **automatic upgrade** below or follow the [manual procedure](imp-upgr
 
 `latest` looks up the release marked **Latest** on GitHub once per invocation. It excludes drafts and pre-releases, even with `--allow-rc`. The script uses that exact version for the Compose file and image and saves it in `EV_ORCHESTRATOR_TAG` in `.env` on upgrade. The Docker tag `:latest` is independent and stays unchanged. The script refuses downgrades and stops if GitHub cannot confirm the release.
 
-The stable version can change between the check and the maintenance window. To install exactly what you reviewed, use the version printed by the check, for example `python3 upgrade.py v0.3.0` once that release has been published and approved. If the script reports a different deployment template, download the matching script from the selected release and repeat the check.
+The stable version can change between the check and the maintenance window. To install exactly what you reviewed, use the version printed by the check, for example `python3 upgrade.py v0.3.0`. If the script reports a different deployment template, download the matching script from the selected release and repeat the check.
 
-For an isolated rehearsal with a pre-release, use `python3 upgrade.py v0.3.0-rc.4 --allow-rc --check` first, then repeat without `--check` on the test host.
+To check the v0.3.0 upgrade specifically, run `python3 upgrade.py v0.3.0 --check`. Reserve `--allow-rc` for isolated pre-release tests.
 
 ## Before starting
 

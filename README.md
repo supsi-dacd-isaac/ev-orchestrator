@@ -30,10 +30,10 @@ Other docs: [`CONFIGURATION.md`](CONFIGURATION.md) (what is a secret vs configur
 
 ## Docker image and deployment
 
-Each published release pushes only its versioned image to GitHub Container Registry. Stable releases and pre-releases leave the existing `latest` tag unchanged. Use the image and deployment file from the same release. This example is for an isolated test.
+Each published release pushes only its versioned image to GitHub Container Registry. Stable releases and pre-releases leave the existing `latest` tag unchanged. Use the image and deployment file from the same release.
 
 ```bash
-docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:v0.3.0-rc.4
+docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:v0.3.0
 ```
 
 - Deploy (pull GHCR image, `.env`): [`docker-compose-deployment.yml`](docker-compose-deployment.yml)
