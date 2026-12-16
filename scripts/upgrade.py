@@ -13,13 +13,13 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from dataclasses import dataclass
 from inspect import getsource
 from pathlib import Path
 
 REPO = "supsi-dacd-isaac/ev-orchestrator"
 IMAGE = "ghcr.io/" + REPO
-FILE = Path("docker-compose-deployment.yml")
-ENV = Path(".env")
+RELEASE_FILE = "docker-compose-deployment.yml"
 ARTIFACTS = "/app/app/services/ev_forecast/artifacts"
 OLD = "60106b51983da266bdd418851a6b35784c94730e81c4e7b4eb4025241075b0cf"
 RC3_TEMPLATE = "2c253ee0d8c05b299864cc4ed940ce47bc1bfb8cef838d1548710a7927b0cf9c"
@@ -40,11 +40,12 @@ def require(condition, reason):
         raise Stop(reason)
 
 
-def docker(*args, data=None, source=None, dest=None, timeout=120, tag=None):
+def docker(*args, data=None, source=None, dest=None, timeout=120, tag=None, cwd=None):
     # Compose diagnostics can contain credentials, including expanded database URLs.
     result = subprocess.run(
         ["docker", *args],
         check=False,
+        cwd=cwd,
         input=data,
         stdin=source if data is None else None,
         stdout=dest or subprocess.PIPE,
@@ -101,7 +102,7 @@ def resolve_tag(requested, allow_rc):
 
 def template(tag):
     require(version(tag) >= version("v0.3.0-rc.4"), "This upgrade requires RC4 or newer.")
-    raw = fetch(f"https://raw.githubusercontent.com/{REPO}/{tag}/{FILE}")
+    raw = fetch(f"https://raw.githubusercontent.com/{REPO}/{tag}/{RELEASE_FILE}")
     require(
         hashlib.sha256(raw).hexdigest() == TEMPLATE,
         "This release has a different template. Use its matching upgrade tool.",
@@ -167,46 +168,108 @@ def service(container):
     return container["Config"]["Labels"]["com.docker.compose.service"]
 
 
-def discover():
+@dataclass(frozen=True)
+class Deployment:
+    project: str
+    directory: Path
+    files: tuple[Path, ...]
+
+    @property
+    def env(self):
+        return self.directory / ".env"
+
+    @classmethod
+    def from_labels(cls, labels):
+        project = labels.get("com.docker.compose.project", "")
+        directory = Path(labels.get("com.docker.compose.project.working_dir", ""))
+        config = labels.get("com.docker.compose.project.config_files", "")
+        require(
+            re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project)
+            and directory.is_absolute()
+            and ".." not in directory.parts
+            and config,
+            "Incomplete Compose metadata. Check the Docker context and the original Compose project.",
+        )
+        # Keep Compose's original file order. Never search the caller's directory for a substitute.
+        files = tuple(directory / name for name in config.split(","))
+        require(
+            len(set(files)) == len(files)
+            and all(p.parent == directory and p.suffix.lower() in {".yml", ".yaml"} for p in files),
+            f"Project {project} needs distinct local YAML files in {directory}. Check the original -f options.",
+        )
+        env = labels.get("com.docker.compose.project.environment_file")
+        require(
+            not env or directory / env == directory / ".env",
+            f"Project {project} uses a custom environment file. Follow the manual upgrade procedure.",
+        )
+        return cls(project, directory, files)
+
+    def validate_files(self):
+        for path in (self.env, *self.files):
+            require(
+                path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1,
+                f"Expected a regular file at {path}. Check the paths on the original Docker host.",
+            )
+        require(not os.environ.get("EV_ORCHESTRATOR_TAG"), "Unset EV_ORCHESTRATOR_TAG in this shell first.")
+        require(
+            os.access(self.directory, os.W_OK) and os.access(Path.home(), os.W_OK),
+            "The deployment directory and backup location must be writable.",
+        )
+
+
+def discover(project=None):
     require(
         "--wait-timeout" in docker("compose", "up", "--help"),
         "Install a recent Docker Compose v2 with --wait-timeout support.",
     )
-    ids = docker("ps", "-q", "--filter", "label=com.docker.compose.service=orchestrator").split()
+    ids = docker("ps", "-aq", "--filter", f"label=com.docker.compose.service={API}").split()
     candidates = []
     for c in inspect(*ids) if ids else []:
         labels = c["Config"]["Labels"]
-        files = [Path(p) for p in labels["com.docker.compose.project.config_files"].split(",")]
-        if (
-            files[0] == FILE.absolute()
-            and Path(labels["com.docker.compose.project.working_dir"]) == Path.cwd()
-        ):
-            candidates.append((labels["com.docker.compose.project"], files[1:]))
-    require(len(candidates) == 1, "Run inside the directory of exactly one running deployment.")
-    project, overrides = candidates[0]
+        if project is not None and labels.get("com.docker.compose.project") != project:
+            continue
+        if labels.get("com.docker.compose.oneoff", "").lower() == "true":
+            continue
+        ref = c["Config"]["Image"]
+        if ref != IMAGE and not ref.startswith((IMAGE + ":", IMAGE + "@")):
+            continue
+        candidates.append(c)
     require(
-        all(p.suffix in {".yml", ".yaml"} for p in overrides),
-        "Use the manual procedure for custom Compose file layouts.",
+        candidates,
+        "No matching EV Orchestrator Compose service found. Check the project name, Docker context "
+        "and host with 'docker compose ls -a'.",
     )
-    for p in [FILE, ENV, *overrides]:
-        require(
-            p.is_file()
-            and not p.is_symlink()
-            and p.absolute().parent == Path.cwd()
-            and p.stat().st_nlink == 1,
-            "Use regular deployment files in this directory.",
-        )
-    require(not os.environ.get("EV_ORCHESTRATOR_TAG"), "Unset EV_ORCHESTRATOR_TAG in this shell first.")
+    if len(candidates) > 1 and project is None:
+        local = [
+            c
+            for c in candidates
+            if c["Config"]["Labels"].get("com.docker.compose.project.working_dir") == str(Path.cwd())
+        ]
+        if local:
+            candidates = local
+    names = sorted({c["Config"]["Labels"].get("com.docker.compose.project", "?") for c in candidates})
+    require(len(names) == 1, f"Multiple EV projects ({', '.join(names)}). Select one with --project NAME.")
     require(
-        os.access(Path.cwd(), os.W_OK) and os.access(Path.home(), os.W_OK),
-        "The deployment directory and backup location must be writable.",
+        len(candidates) == 1,
+        f"Multiple orchestrator containers in {names[0]}. Check replicas and stopped containers.",
     )
-    return project, overrides
+    api = candidates[0]
+    deployment = Deployment.from_labels(api["Config"]["Labels"])
+    require(
+        api["State"]["Running"] and not api["State"]["Restarting"],
+        f"The orchestrator service in {deployment.project} is stopped or restarting. Check its status before upgrading.",
+    )
+    require(
+        deployment.directory.is_dir(),
+        f"Compose directory {deployment.directory} is unavailable. Run on the original Docker host.",
+    )
+    return deployment
 
 
 def source_issues(conn, metadata, legacy):
     """Executed inside the running API against its own models, including on v0.2.3."""
-    from sqlalchemy import UniqueConstraint, inspect as reflect
+    from sqlalchemy import UniqueConstraint
+    from sqlalchemy import inspect as reflect
 
     if conn.exec_driver_sql("SELECT current_schema()").scalar_one() != "public":
         return ["expected the public schema"]
@@ -220,7 +283,7 @@ def source_issues(conn, metadata, legacy):
     def sql_type(t):
         return t.compile(dialect=conn.dialect)
 
-    options = dict(schema="public", filter_names=list(metadata.tables))
+    options = {"schema": "public", "filter_names": list(metadata.tables)}
     columns = inspector.get_multi_columns(**options)
     pks = inspector.get_multi_pk_constraint(**options)
     uniques = inspector.get_multi_unique_constraints(**options)
@@ -271,7 +334,13 @@ def source_issues(conn, metadata, legacy):
     if legacy:
         # Avoid taking over a partially migrated forecast installation.
         for name, new in {
-            "forecast_jobs": {"options", "active_version_id", "legacy_config", "last_result", "next_retrain_at"},
+            "forecast_jobs": {
+                "options",
+                "active_version_id",
+                "legacy_config",
+                "last_result",
+                "next_retrain_at",
+            },
             "ev_pilot_forecast_timeseries": {"forecast_context"},
         }.items():
             if any(c["name"] in new for c in columns.get(("public", name), [])):
@@ -282,19 +351,25 @@ def source_issues(conn, metadata, legacy):
 def inspect_source(legacy):
     """Run version-specific checks using the installed API's database role."""
     import json
+
     from app.db.session import engine
     from app.models import Base
+
     with engine.begin() as conn:
         conn.exec_driver_sql("SET TRANSACTION READ ONLY")
         conn.exec_driver_sql("SET LOCAL lock_timeout = '3s'")
         conn.exec_driver_sql("SET LOCAL statement_timeout = '15s'")
         issues = source_issues(conn, Base.metadata, legacy)
-        if legacy and not issues and not conn.exec_driver_sql("""
+        if (
+            legacy
+            and not issues
+            and not conn.exec_driver_sql("""
             SELECT has_schema_privilege('public', 'CREATE')
                 AND bool_and(pg_has_role(relowner, 'USAGE'))
             FROM pg_class WHERE oid IN ('public.forecast_jobs'::regclass,
                                         'public.ev_pilot_forecast_timeseries'::regclass)
-        """).scalar_one():
+        """).scalar_one()
+        ):
             issues.append("migration role lacks schema or table permissions")
         print(json.dumps(issues))
 
@@ -444,10 +519,11 @@ def wait_for_queues(worker, expected):
 
 
 class Upgrade:
-    def __init__(self, tag):
+    def __init__(self, tag, deployment):
         self.tag = tag
-        self.project, self.overrides = discover()
-        self.originals = {p: p.read_bytes() for p in [ENV, FILE, *self.overrides]}
+        self.deployment = deployment
+        deployment.validate_files()
+        self.originals = {p: p.read_bytes() for p in (deployment.env, *deployment.files)}
         self.old = self.running()
         require({API, WORKER, BEAT, "db", "redis"} <= self.old.keys(), "The stack is incomplete.")
         self.db = self.old["db"]["Id"]
@@ -461,7 +537,7 @@ class Upgrade:
             self.digests and (legacy or version(self.current) >= version("v0.3.0-rc.3")),
             "Unsupported source image.",
         )
-        print(f"Project {self.project} in {Path.cwd()}: {self.current} -> {tag}", flush=True)
+        print(f"Project {deployment.project} in {deployment.directory}: {self.current} -> {tag}", flush=True)
         require(version(self.current) <= version(tag), "Installed version is newer. Downgrades are disabled.")
         self.apps = OLD_APPS if legacy else APPS
         require(
@@ -474,9 +550,10 @@ class Upgrade:
     def prepare(self):
         legacy = self.current == "v0.2.3"
         target = template(self.tag)
+        env, base = self.deployment.env, self.deployment.files[0]
         self.files = {
-            ENV: pin(self.originals[ENV], self.tag),
-            FILE: replacement(self.originals[FILE].decode(), target, legacy),
+            env: pin(self.originals[env], self.tag),
+            base: replacement(self.originals[base].decode(), target, legacy),
         }
         self.check_config()
         check_source(self.old[API]["Id"], legacy)
@@ -484,23 +561,26 @@ class Upgrade:
         require(self.before["owners"], "Empty installation. Check the project and database.")
 
     def compose(self, *args, preview=False, timeout=120):
+        deployment = self.deployment
+        base, *overrides = deployment.files
         flags = [
             "compose",
             "--project-directory",
-            str(Path.cwd()),
+            str(deployment.directory),
             "-p",
-            self.project,
+            deployment.project,
             "--env-file",
-            str(ENV),
+            str(deployment.env),
             "-f",
-            "-" if preview else str(FILE),
+            "-" if preview else str(base),
         ]
-        for f in self.overrides:
+        for f in overrides:
             flags.extend(["-f", str(f)])
         return docker(
             *flags,
             *args,
-            data=self.files[FILE] if preview else None,
+            cwd=deployment.directory,
+            data=self.files[base] if preview else None,
             tag=self.tag if preview else None,
             timeout=timeout,
         )
@@ -518,9 +598,8 @@ class Upgrade:
         for c in result.values():
             labels = c["Config"]["Labels"]
             require(
-                labels.get("com.docker.compose.project.config_files")
-                == ",".join(map(str, [FILE.absolute(), *self.overrides])),
-                "Services were started with different Compose files.",
+                Deployment.from_labels(labels) == self.deployment,
+                "Services were started with different Compose projects, directories or files.",
             )
         return result
 
@@ -598,6 +677,7 @@ class Upgrade:
                 require(len(mounts) == 1 and mounts == wanted, f"Unexpected storage for {owner}.")
 
     def unchanged(self):
+        self.deployment.validate_files()
         require(
             all(p.read_bytes() == data for p, data in self.originals.items()),
             "Deployment files changed during the upgrade.",
@@ -611,7 +691,7 @@ class Upgrade:
         (b / "image-id").write_text(self.previous + "\n")
         (b / "images.json").write_text(json.dumps(self.digests))
         (b / "project.json").write_text(
-            json.dumps({"name": self.project, "files": [p.name for p in [FILE, *self.overrides]]})
+            json.dumps({"name": self.deployment.project, "files": [p.name for p in self.deployment.files]})
         )
         self.before = inventory(self.db)
         with (b / "database.dump").open("xb") as stream:
@@ -713,11 +793,11 @@ class Upgrade:
     def apply(self):
         print("Downloading and checking the release image before downtime...")
         image = pin_image(self.tag)
-        require(
-            set(queues(self.worker))
-            == ({"celery", "scheduler"} | ({"forecast_training"} if TRAIN in self.apps else set())),
-            "The current Celery queues are unavailable or unexpected.",
-        )
+        # A newly started stack can answer the API probe before both Celery workers are ready.
+        expected = ["celery", "scheduler"]
+        if TRAIN in self.apps:
+            expected.append("forecast_training")
+        wait_for_queues(self.worker, expected)
         self.unchanged()
         require(
             {k: c["Id"] for k, c in self.old.items()} == {k: c["Id"] for k, c in self.running().items()},
@@ -774,21 +854,27 @@ def main():
     parser.add_argument("tag", help="latest for the current stable GitHub release, or an exact published tag")
     parser.add_argument("--check", action="store_true", help="Inspect only, no pull, stop or changes")
     parser.add_argument("--allow-rc", action="store_true", help="Allow a release candidate for testing")
+    parser.add_argument("--project", help="Select a Docker Compose project by its exact name")
     args = parser.parse_args()
     os.umask(0o077)
-    lock = os.open(".", os.O_RDONLY)
+    deployment = discover(args.project)
+    print(f"Detected Compose project {deployment.project} in {deployment.directory}", flush=True)
+    print("Compose files:", ", ".join(p.name for p in deployment.files), flush=True)
+    lock = os.open(deployment.directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Stop("Another upgrade is checking or changing this deployment.") from exc
         tag = resolve_tag(args.tag, args.allow_rc)
         if args.tag == "latest":
             print(f"Latest stable release on GitHub: {tag}", flush=True)
-        upgrade = Upgrade(tag)
+        upgrade = Upgrade(tag, deployment)
         # v0.2.3 predates the deployment template and three-queue verification below.
         if upgrade.current == tag == "v0.2.3":
             print("Already running the latest stable release. No changes.")
             return
         upgrade.prepare()
-        print("Compose files:", ", ".join(p.name for p in [FILE, *upgrade.overrides]))
         print(
             "Current inventory:",
             ", ".join(f"{n} {k}" for k, n in upgrade.before.items() if isinstance(n, int)),
@@ -815,8 +901,10 @@ if __name__ == "__main__":
         main()
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - never log secrets from subprocesses
         reason = str(exc) if isinstance(exc, Stop) else type(exc).__name__
-        print(
-            f"Upgrade stopped ({reason}). Check service status before resuming clients.\n{GUIDE}",
-            file=sys.stderr,
+        status = (
+            "Preflight stopped. No changes were made."
+            if "--check" in sys.argv
+            else "Upgrade stopped. Check service status before resuming clients."
         )
+        print(f"{status} {reason}\n{GUIDE}", file=sys.stderr)
         sys.exit(1)

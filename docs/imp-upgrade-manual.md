@@ -16,7 +16,7 @@ Use this procedure for an existing PostgreSQL 16 installation with Docker Compos
 
 For the standard deployment, run the [read-only preflight](imp-upgrade.md#automatic-upgrade) before stopping services even if you plan to upgrade manually. For custom deployments compare the installed schema with the running version and verify the migration role on a restored copy. The automatic SQL revisions start from v0.2.3. Do not replay older policy migrations.
 
-Use Bash in the existing deployment directory. Use the same project name, overrides and Docker context for every command. Adapt the function if the site already uses `-p` or additional `-f` files. Stop if the service list, image revision or mounted volumes do not match the installation you intend to upgrade. Check available disk space for both images and the backup.
+Use Bash in the existing deployment directory. Use the same project name, overrides and Docker context for every command. Replace `docker-compose-deployment.yml` with the site's actual filename throughout this procedure, including the backup and restore steps. Adapt the function if the site already uses `-p` or additional `-f` files. Stop if the service list, image revision or mounted volumes do not match the installation you intend to upgrade. Check available disk space for both images and the backup.
 
 ```bash
 set -euo pipefail

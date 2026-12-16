@@ -4,14 +4,16 @@ Choose the **automatic upgrade** below or follow the [manual procedure](imp-upgr
 
 ## Automatic upgrade
 
-1. Save [upgrade.py](../scripts/upgrade.py) in the **running deployment directory** beside `.env` and `docker-compose-deployment.yml`. On GitHub choose **Download raw file**. Leave both existing files in place. Use the script from v0.3.0 or later for `latest`.
+1. Download [the current upgrade.py](https://github.com/supsi-dacd-isaac/ev-orchestrator/blob/main/scripts/upgrade.py) to the Docker host using **Download raw file**. Run it on the host from the folder where you saved it. Leave the running containers, Compose files and `.env` in place. No Git clone or Docker pull is needed.
+
+   **If you previously downloaded the v0.3.0 release attachment**, download the updated script before retrying. The original attachment expects a specific filename and working directory. The `latest` argument selects the application release and does not update the script.
 2. Before scheduling downtime, check the installed version and the latest stable GitHub release.
 
    ```bash
    python3 upgrade.py latest --check
    ```
 
-   If an upgrade is available, the script checks compatibility without pulling an image, changing files or stopping services. Resolve any reported differences first. If the installed version matches the stable release, no upgrade is needed.
+   Verify the printed project, directory and ordered list of Compose files. If an upgrade is available, the script checks compatibility without pulling an image, changing files or stopping services. Resolve any reported differences first. If the installed version matches the stable release, no upgrade is needed.
 3. During the maintenance window, pause external callers and run the upgrade.
 
    ```bash
@@ -20,6 +22,19 @@ Choose the **automatic upgrade** below or follow the [manual procedure](imp-upgr
 
    Verify the displayed project, installed version, target version and data counts. Type `UPGRADE` once to proceed. Any other response cancels the upgrade.
 4. After the success message, sign in with your usual account, check the pilots and schedules, then resume callers. Keep a protected off-host copy of the printed backup directory.
+
+### How the script locates an installation
+
+The script reads the project name, working directory and ordered configuration files from the Docker Compose labels on the EV Orchestrator service. It uses the first file as the deployment template and keeps its original name. For example, `docker-compose.yml`, `compose.yaml` and `docker-compose-deployment.yml` all work. The script checks each service against the same configuration and preserves any compatible overrides.
+
+If there is more than one project, the script first looks for a unique installation in the current directory. If the choice is still ambiguous it lists the project names and stops. To select a project, use the exact name reported by Docker in **both** commands. For a project named `imp`, first run the check and then use the approved release during the maintenance window.
+
+```bash
+python3 upgrade.py v0.3.0 --project imp --check
+python3 upgrade.py v0.3.0 --project imp
+```
+
+If no project is found, check `docker compose ls -a` on the original Docker host using the same Docker context and account as the deployment. If the reported files are missing or the service is stopped, verify the original installation before proceeding. Do not rename files or restart services just to pass the check. When asking for help, share only the preflight output with sensitive paths redacted. Keep `.env` and credentials private.
 
 ### Choosing a release
 
@@ -33,7 +48,7 @@ To check the v0.3.0 upgrade specifically, run `python3 upgrade.py v0.3.0 --check
 
 Use the local Linux Docker host, Python 3.9 or newer and recent Docker Compose v2. No pip packages, Git checkout or SQL commands are required. Allow access to GitHub and GHCR. Reserve space for the new image, a backup and a temporary database restore. Keep your own backups of external weights and configuration files.
 
-The script supports the standard v0.2.3 deployment and the matching template from RC3 onward. It discovers the running project and compatible Compose overrides in the same directory. Simple host port changes and a pinned v0.2.3 image are supported. For other edits, older schemas, external databases or custom service layouts use the [manual procedure](imp-upgrade-manual.md).
+The script supports the standard v0.2.3 deployment and the matching template from RC3 onward. The original YAML files and `.env` must be regular files in the Compose project directory. Run with the local Docker context, using the original service names and GHCR image. Simple host port changes and a pinned v0.2.3 image are supported. For other edits, older schemas, external databases or custom service layouts use the [manual procedure](imp-upgrade-manual.md).
 
 ## Schema checks before downtime
 
