@@ -35,7 +35,7 @@ Each release publishes a versioned image to GitHub Container Registry. Maintaine
 **Upgrading from v0.2.3?** The old Compose file uses the moving `:latest` tag. Run the [upgrade procedure](docs/imp-upgrade.md) before pulling or recreating application containers. The new version needs a training worker and shared storage.
 
 ```bash
-docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:v0.3.0
+docker pull ghcr.io/supsi-dacd-isaac/ev-orchestrator:v0.3.1
 ```
 
 - Deploy (pull GHCR image, `.env`): [`docker-compose-deployment.yml`](docker-compose-deployment.yml)

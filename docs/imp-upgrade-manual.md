@@ -2,7 +2,7 @@
 
 Prefer the [single-command upgrade](imp-upgrade.md) for a standard installation. Follow this manual procedure if you manage the change yourself. If the script has already created a backup, see [failure and rollback](#5-failure-and-rollback) before taking any further action.
 
-Use this procedure for an existing PostgreSQL 16 installation with Docker Compose v2 and the published GHCR image. Use the stable tag `v0.3.0` and the [matching Compose file](../docker-compose-deployment.yml). Schedule a maintenance window. Keep clients paused until the checks pass.
+Use this procedure for an existing PostgreSQL 16 installation with Docker Compose v2 and the published GHCR image. Use the stable tag `v0.3.1` and the [matching Compose file](../docker-compose-deployment.yml). Schedule a maintenance window. Keep clients paused until the checks pass.
 
 ## What changes
 
@@ -66,7 +66,7 @@ Check that the archive contains the expected tables and files. Rehearse the rest
 
 ## 3. Install the release
 
-Put the chosen release's deployment file in the same directory. Reapply local network restrictions, proxy and storage overrides. Keep PostgreSQL and Redis private. Preserve the existing `pg_data` and `forecast_artifacts` mounts. Share the writable artifact volume with the API and both workers. In the existing `.env`, set **one** `EV_ORCHESTRATOR_TAG` entry to the approved tag. For this release use `EV_ORCHESTRATOR_TAG=v0.3.0`. Check for shell overrides.
+Put the chosen release's deployment file in the same directory. Reapply local network restrictions, proxy and storage overrides. Keep PostgreSQL and Redis private. Preserve the existing `pg_data` and `forecast_artifacts` mounts. Share the writable artifact volume with the API and both workers. In the existing `.env`, set **one** `EV_ORCHESTRATOR_TAG` entry to the approved tag. For this release use `EV_ORCHESTRATOR_TAG=v0.3.1`. Check for shell overrides.
 
 ```bash
 evcompose config --quiet
@@ -76,7 +76,7 @@ evcompose up -d --wait --wait-timeout 180 db redis orchestrator
 evcompose exec -T orchestrator python -m app.db.migrate --check
 ```
 
-Expect `EV schema revision 2 OK` for v0.3.0. Verify the original database and volume names, existing pilots, policy assignments and job settings before starting workers. An empty pilot list on an existing installation is a stop condition. Check the project and mounts before proceeding.
+Expect `EV schema revision 2 OK` for v0.3.1. Verify the original database and volume names, existing pilots, policy assignments and job settings before starting workers. An empty pilot list on an existing installation is a stop condition. Check the project and mounts before proceeding.
 
 ## 4. Verify and resume
 

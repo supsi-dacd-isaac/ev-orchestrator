@@ -92,4 +92,12 @@ Example of activating a first candidate with an automatic 15-minute interval. Re
 }
 ```
 
-Set `schedule.enabled` to false for on-demand use alone. Activation does not trigger an immediate issue. The scheduler reads the registry every minute and preserves the next due time of unchanged jobs. For a new 15-minute timer, allow up to a minute for registration and then one interval for the first automatic forecast. Use an empty on-demand POST if you need a curve immediately. This leaves the timer unchanged. Whole-hour intervals that divide the UTC day run at the corresponding UTC clock boundaries. The issue interval and the step between predicted values are independent.
+Set `schedule.enabled` to false for on-demand use alone. Activation does not trigger an immediate issue. Use an empty on-demand POST if you need a curve immediately. This leaves the timer unchanged.
+
+### Automatic forecast times
+
+Starting with v0.3.1, a **15-minute issue interval** schedules forecasts at **:00, :15, :30 and :45** every hour. The scheduler checks the registry once per minute. The first automatic issue is due at the next clock boundary **after registration**. For example, a job saved at 14:07 and registered at 14:08 is due at 14:15, then 14:30. Saving a change just before a boundary can miss that slot. Worker and queue delays can affect the actual publication time without shifting subsequent slots.
+
+- Intervals shorter than an hour that divide 60 evenly use UTC minute boundaries. Whole-hour intervals that divide 24 hours evenly use UTC hour boundaries. Other intervals such as 7, 45 and 90 minutes keep an elapsed timer.
+- Existing 15-minute schedules realign on the first registry refresh after upgrading. You do not need to re-enable them or retrain a model. The management API's `next_estimate` shows the next nominal clock boundary even before the first issue. It does not confirm publication.
+- The issue interval, the time step of each predicted value and the retraining interval are independent. For a 15-minute output step and an issue at 14:15, the first point at 14:30 covers 14:15–14:30.

@@ -296,6 +296,7 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
     assert client.get(root).json()["active_version_id"] == v["id"]
     changed = post("/activate", body)
     assert not changed["enabled"] and changed["predict_periodicity_minutes"] == 15
+    assert client.get(root).json()["next_estimate"] is None
     # Train on a separate clock, even with automatic publication turned off.
     timer = {
         "version_id": reg["id"],
@@ -459,6 +460,8 @@ def test_operator_lifecycle(isolated_db, monkeypatch, tmp_path):
         },
     )
     assert on["enabled"] and on["predict_periodicity_minutes"] == 5
+    estimate = datetime.fromisoformat(client.get(root).json()["next_estimate"])
+    assert estimate.minute % 5 == estimate.second == estimate.microsecond == 0
     assert client.delete(versions + fallback["id"]).status_code == 409
     fallback_result = client.post(endpoint, json=wanted)
     assert fallback_result.status_code == 200, fallback_result.text

@@ -1,7 +1,7 @@
 """Administrative lifecycle of a pilot forecast, independent of charging control."""
 
 import csv
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfoNotFoundError
@@ -28,6 +28,7 @@ from app.services.ev_forecast.celery_pipeline import (
 )
 from app.services.ev_forecast.evaluation import occupancy, series, session_energy
 from app.services.ev_forecast.history import Discovery, bulk_history, describe_history
+from app.services.ev_forecast.scheduling import next_issue_estimate
 from app.services.ev_forecast.site_calendar import SiteCalendar
 
 
@@ -101,9 +102,9 @@ def overview(ctx=Depends(scope)):
     )
     last = row.last_result or {}
     next_estimate = None
-    if row.enabled and last.get("at"):
-        next_estimate = datetime.fromisoformat(last["at"]) + timedelta(
-            minutes=row.predict_periodicity_minutes
+    if row.enabled:
+        next_estimate = next_issue_estimate(
+            row.predict_periodicity_minutes, mg.now(), last.get("at")
         )
     summaries = []
     for r in ops:

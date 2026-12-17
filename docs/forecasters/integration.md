@@ -205,7 +205,7 @@ activation=$(printf '%s\n' "$current" | jq -e --arg id "$version" --argjson auto
   api "$M/activate" -d "$activation"
 ```
 
-Activation does not generate a curve immediately. For a new 15-minute timer, allow up to a minute for registration and then one interval for the first automatic forecast. To change the data source of a managed version, train and activate a new candidate. To change only the existing timer's enabled flag, PATCH `$P/forecast_job` with `{"enabled":true}` or `{"enabled":false}`.
+Activation does not generate a curve immediately. From v0.3.1, the scheduler checks for changes once per minute and issues 15-minute forecasts at **:00, :15, :30 and :45**, starting with the next boundary after registration. See [automatic forecast times](training.md#automatic-forecast-times). To change the data source of a managed version, train and activate a new candidate. To change only the existing timer's enabled flag, PATCH `$P/forecast_job` with `{"enabled":true}` or `{"enabled":false}`.
 
 ## Request or read a forecast
 

@@ -2,6 +2,8 @@
 
 Choose the **automatic upgrade** below or follow the [manual procedure](imp-upgrade-manual.md). Both keep the existing pilots, sessions, credentials and policy assignments.
 
+When upgrading from v0.3.0 to v0.3.1, the database schema and Compose services stay the same. The first scheduler refresh converts existing 15-minute forecast timers to [quarter-hour schedules](forecasters/training.md#automatic-forecast-times). Check the next scheduled issues after the upgrade. No model retraining or schedule edits are required.
+
 ## Automatic upgrade
 
 1. Download [the current upgrade.py](https://github.com/supsi-dacd-isaac/ev-orchestrator/blob/main/scripts/upgrade.py) to the Docker host using **Download raw file**. Run it on the host from the folder where you saved it. Leave the running containers, Compose files and `.env` in place. No Git clone or Docker pull is needed.
@@ -30,8 +32,8 @@ The script reads the project name, working directory and ordered configuration f
 If there is more than one project, the script first looks for a unique installation in the current directory. If the choice is still ambiguous it lists the project names and stops. To select a project, use the exact name reported by Docker in **both** commands. For a project named `imp`, first run the check and then use the approved release during the maintenance window.
 
 ```bash
-python3 upgrade.py v0.3.0 --project imp --check
-python3 upgrade.py v0.3.0 --project imp
+python3 upgrade.py v0.3.1 --project imp --check
+python3 upgrade.py v0.3.1 --project imp
 ```
 
 If no project is found, check `docker compose ls -a` on the original Docker host using the same Docker context and account as the deployment. If the reported files are missing or the service is stopped, verify the original installation before proceeding. Do not rename files or restart services just to pass the check. When asking for help, share only the preflight output with sensitive paths redacted. Keep `.env` and credentials private.
@@ -40,9 +42,9 @@ If no project is found, check `docker compose ls -a` on the original Docker host
 
 `latest` looks up the release marked **Latest** on GitHub once per invocation. It excludes drafts and pre-releases, even with `--allow-rc`. The script uses that exact version for the Compose file and image and saves it in `EV_ORCHESTRATOR_TAG` in `.env` on upgrade. The Docker tag `:latest` can move independently. The script always uses the exact release tag. If your v0.2.3 Compose file still uses `:latest`, leave the stack running and let the upgrade script handle the image and Compose changes together. The script refuses downgrades and stops if GitHub cannot confirm the release.
 
-The stable version can change between the check and the maintenance window. To install exactly what you reviewed, use the version printed by the check, for example `python3 upgrade.py v0.3.0`. If the script reports a different deployment template, download the matching script from the selected release and repeat the check.
+The stable version can change between the check and the maintenance window. To install exactly what you reviewed, use the version printed by the check, for example `python3 upgrade.py v0.3.1`. If the script reports a different deployment template, download the matching script from the selected release and repeat the check.
 
-To check the v0.3.0 upgrade specifically, run `python3 upgrade.py v0.3.0 --check`. Reserve `--allow-rc` for isolated pre-release tests.
+To check the v0.3.1 upgrade specifically, run `python3 upgrade.py v0.3.1 --check`. Reserve `--allow-rc` for isolated pre-release tests.
 
 ## Before starting
 

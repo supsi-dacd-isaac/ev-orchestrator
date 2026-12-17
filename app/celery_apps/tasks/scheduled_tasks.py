@@ -8,6 +8,7 @@ from app.celery_apps.scheduler import scheduler_app
 from app.celery_apps.task_names import GENERATE_PILOT_FORECAST
 from app.config import FORECAST_PRUNE_ORPHAN_REDBEAT, REDBEAT_REDIS_URL
 from app.services.ev_forecast.forecast_manifest import load_forecast_jobs
+from app.services.ev_forecast.scheduling import clock_aligned
 
 logger = get_task_logger(__name__)
 
@@ -26,8 +27,12 @@ def _sync_forecast_entry(job) -> None:
             logger.info("Removed RedBeat entry %s", entry_name)
         return
 
-    if p % 60 == 0 and 1440 % p == 0:
-        schedule = crontab(minute="0", hour=f"*/{p // 60}")
+    if clock_aligned(p):
+        schedule = (
+            crontab(minute=f"*/{p}")
+            if p < 60
+            else crontab(minute="0", hour=f"*/{p // 60}")
+        )
     else:
         schedule = interval_schedule(run_every=timedelta(minutes=p))
 
@@ -45,14 +50,20 @@ def _sync_forecast_entry(job) -> None:
     ):
         return
 
-    RedBeatSchedulerEntry(
+    entry = RedBeatSchedulerEntry(
         name=entry_name,
         task=GENERATE_PILOT_FORECAST,
         schedule=schedule,
         args=(job.id,),
         app=scheduler_app,
         options=options,
-    ).save()
+    )
+    entry.save()
+    if current is not None and current.schedule != schedule:
+        # save() keeps the previous last_run_at via HSETNX. Reset it on a
+        # cadence change, including migration from the old relative timer.
+        # Otherwise RedBeat can dispatch early when it peeks at the next slot.
+        entry.reschedule(last_run_at=entry.last_run_at)
     logger.debug("Synced RedBeat entry %s every %s min", entry_name, p)
 
 
