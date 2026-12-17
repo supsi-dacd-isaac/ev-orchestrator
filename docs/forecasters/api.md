@@ -106,6 +106,8 @@ The first point ends one step after the origin. A 96-point curve starting at 14:
 
 For new curves, `forecast_context.interval_label` is `end`, `interval_minutes` gives the width and `occupancy_aggregation` is `time_weighted_mean`. The field `energy_aggregation` is `sum_kWh` when energy is available and null for Timestral. Rows without these fields may use older conventions. To convert total kWh to mean kW, multiply by `60 / interval_minutes`.
 
+See [the same first point requested at three different times](timing.md#api-examples) and [which inputs are available five minutes into an interval](timing.md#live-at-0005).
+
 ## Generate on demand
 
 An administrator or the pilot's authenticated owner (user or user-adv) can run the configured job even when the schedule is off. Guest access is excluded. The inference worker consumes the normal `celery` queue. No changes to charging control, automatic scheduling, model selection or training candidates are made. Legacy jobs can still build a missing artifact from their session history. Managed versions use the activated fit.

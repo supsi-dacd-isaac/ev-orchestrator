@@ -2,6 +2,8 @@
 
 Choose the **data source** according to what the charging operator can supply. Separately, choose **when to run** the forecast. Both sources work on demand, with or without automatic scheduling.
 
+See [five illustrated timelines](timing.md) for the same 00:00–00:15 interval with and without live data, including [what happens at 00:05](timing.md#live-at-0005).
+
 | What the site can send | Set `job.options.input_mode` | What the operator sends after setup |
 | --- | --- | --- |
 | Only a file of past visits | [`calendar_only`](#calendar-only) | **Nothing between exports.** Send a new CSV when you want to update the model. |

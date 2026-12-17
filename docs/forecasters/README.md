@@ -2,6 +2,12 @@
 
 An operator can ask how many vehicles will be connected at a site every 15 minutes for the next day, without requesting charging actions. Each pilot has its own job. Use [on-demand generation](api.md#generate-on-demand), optionally combined with a schedule. A read returns the latest **published** series and never runs a model.
 
+## When does the forecast start?
+
+The [illustrated timing guide](timing.md) follows one site across midnight. Compare [calendar only](timing.md#calendar-only), [early live projection](timing.md#live-at-2355), [a run at midnight](timing.md#live-at-midnight) and [a run five minutes late](timing.md#live-at-0005). Early live projection requires the preview API.
+
+![The same 00:15 point covers 00:00–00:15 whether the calculation starts at 23:55, 00:00 or 00:05.](figures/forecast-clock.svg)
+
 ## Which calls does the charging operator make?
 
 | Available data | Select under **Model → Data source** | Required after setup |

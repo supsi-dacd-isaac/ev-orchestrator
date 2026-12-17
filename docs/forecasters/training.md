@@ -96,6 +96,8 @@ Set `schedule.enabled` to false for on-demand use alone. Activation does not tri
 
 ### Automatic forecast times
 
+The [illustrated timing guide](timing.md) compares dispatch, interval start and first point. It also shows how [live projection works before the interval](timing.md#live-at-2355) on APIs supporting a generation lead.
+
 Starting with v0.3.1, a **15-minute issue interval** schedules forecasts at **:00, :15, :30 and :45** every hour. The scheduler checks the registry once per minute. The first automatic issue is due at the next clock boundary **after registration**. For example, a job saved at 14:07 and registered at 14:08 is due at 14:15, then 14:30. Saving a change just before a boundary can miss that slot. Worker and queue delays can affect the actual publication time without shifting subsequent slots.
 
 - Intervals shorter than an hour that divide 60 evenly use UTC minute boundaries. Whole-hour intervals that divide 24 hours evenly use UTC hour boundaries. Other intervals such as 7, 45 and 90 minutes keep an elapsed timer.

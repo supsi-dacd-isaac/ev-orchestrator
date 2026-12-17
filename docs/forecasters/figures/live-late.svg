@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="642" viewBox="0 0 1120 642" role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">What does a live run at 00:05 know?</title>
+  <desc id="description">At 00:05, sim and the regressions see three current connections. Timestral sees the last completed quarter with a mean of 1.67 vehicles. The point labelled 00:15 estimates the entire interval.</desc>
+  <rect x="0" y="0" width="1120" height="642" rx="0" fill="#f7f9fc"/>
+  <text x="36" y="49" font-size="34" font-weight="700" fill="#193349" text-anchor="start">What does a live run at 00:05 know?</text>
+  <text x="37" y="84" font-size="21" font-weight="400" fill="#485f73" text-anchor="start">Two vehicles are connected at midnight. A third arrives at 00:03 and is still connected at 00:05.</text>
+  <rect x="300" y="110" width="376" height="41" rx="8" fill="#e4ebf3"/>
+  <rect x="680" y="110" width="376" height="41" rx="8" fill="#d4eeeb"/>
+  <text x="488" y="137" font-size="20" font-weight="700" fill="#193349" text-anchor="middle">Previous day</text>
+  <text x="868" y="137" font-size="20" font-weight="700" fill="#076960" text-anchor="middle">First forecast interval</text>
+  <text x="37" y="136" font-size="20" font-weight="700" fill="#485f73" text-anchor="start">Site time</text>
+  <line x1="300" y1="191" x2="300" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="300" y="179" font-size="20" font-weight="400" fill="#485f73" text-anchor="middle">23:45</text>
+  <line x1="426" y1="191" x2="426" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="426" y="179" font-size="20" font-weight="400" fill="#485f73" text-anchor="middle">23:50</text>
+  <line x1="552" y1="191" x2="552" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="552" y="179" font-size="20" font-weight="400" fill="#485f73" text-anchor="middle">23:55</text>
+  <line x1="678" y1="191" x2="678" y2="521" stroke="#96b4bd" stroke-width="2"/>
+  <text x="678" y="179" font-size="20" font-weight="700" fill="#076960" text-anchor="middle">00:00</text>
+  <line x1="804" y1="191" x2="804" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="804" y="179" font-size="20" font-weight="400" fill="#485f73" text-anchor="middle">00:05</text>
+  <line x1="930" y1="191" x2="930" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="930" y="179" font-size="20" font-weight="400" fill="#485f73" text-anchor="middle">00:10</text>
+  <line x1="1056" y1="191" x2="1056" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="1056" y="179" font-size="20" font-weight="700" fill="#076960" text-anchor="middle">00:15</text>
+  <text x="37" y="235" font-size="22" font-weight="700" fill="#193349" text-anchor="start">Live connections</text>
+  <text x="37" y="260" font-size="18.5" font-weight="400" fill="#485f73" text-anchor="start">Third arrival at 00:03</text>
+  <rect x="301" y="211" width="124" height="52" rx="7" fill="#d4f0e2"/>
+  <text x="363" y="244" font-size="20" font-weight="700" fill="#186043" text-anchor="middle">1 car</text>
+  <rect x="427" y="211" width="250" height="52" rx="7" fill="#d4f0e2"/>
+  <text x="552" y="244" font-size="20" font-weight="700" fill="#186043" text-anchor="middle">2 cars</text>
+  <rect x="679" y="211" width="73.6" height="52" rx="7" fill="#d4f0e2"/>
+  <text x="715.8" y="244" font-size="20" font-weight="700" fill="#186043" text-anchor="middle">2</text>
+  <rect x="754.6" y="211" width="48.4" height="52" rx="7" fill="#d4f0e2"/>
+  <text x="778.8" y="244" font-size="20" font-weight="700" fill="#186043" text-anchor="middle">3</text>
+  <rect x="805" y="211" width="250" height="52" rx="7" fill="#e6edf4"/>
+  <text x="930" y="244" font-size="20" font-weight="700" fill="#485f73" text-anchor="middle">Still unknown</text>
+  <text x="37" y="317" font-size="22" font-weight="700" fill="#193349" text-anchor="start">sim, reg, reg_prob</text>
+  <text x="37" y="342" font-size="18.5" font-weight="400" fill="#485f73" text-anchor="start">Current count at 00:05</text>
+  <line x1="300" y1="331" x2="804" y2="331" stroke="#789f9c" stroke-width="2"/>
+  <text x="552" y="318" font-size="20" font-weight="700" fill="#186043" text-anchor="middle">3 connected vehicles at 00:05</text>
+  <rect x="805" y="293" width="250" height="52" rx="7" fill="#e6edf4"/>
+  <text x="930" y="326" font-size="20" font-weight="700" fill="#485f73" text-anchor="middle">10 min left</text>
+  <text x="37" y="399" font-size="22" font-weight="700" fill="#193349" text-anchor="start">Timestral</text>
+  <text x="37" y="424" font-size="18.5" font-weight="400" fill="#485f73" text-anchor="start">Last complete interval</text>
+  <rect x="301" y="375" width="376" height="52" rx="7" fill="#dbe9fc"/>
+  <text x="489" y="408" font-size="20" font-weight="700" fill="#125398" text-anchor="middle">Mean of 1.67 vehicles</text>
+  <rect x="679" y="375" width="124" height="52" rx="7" fill="#e6edf4"/>
+  <text x="741" y="408" font-size="19" font-weight="700" fill="#485f73" text-anchor="middle">Unused</text>
+  <rect x="805" y="375" width="250" height="52" rx="7" fill="#e6edf4"/>
+  <text x="930" y="408" font-size="20" font-weight="700" fill="#485f73" text-anchor="middle">10 min left</text>
+  <text x="37" y="481" font-size="22" font-weight="700" fill="#193349" text-anchor="start">First point</text>
+  <text x="37" y="506" font-size="18.5" font-weight="400" fill="#485f73" text-anchor="start">Still a full 15 minutes</text>
+  <text x="489" y="489" font-size="19" font-weight="400" fill="#485f73" text-anchor="middle">No forward projection</text>
+  <rect x="679" y="457" width="124" height="52" rx="7" fill="#086a64"/>
+  <text x="741" y="490" font-size="18.5" font-weight="700" fill="#ffffff" text-anchor="middle">5 elapsed</text>
+  <rect x="805" y="457" width="250" height="52" rx="7" fill="#086a64"/>
+  <text x="930" y="490" font-size="19" font-weight="700" fill="#ffffff" text-anchor="middle">10 remaining</text>
+  <line x1="804" y1="189" x2="804" y2="442" stroke="#125398" stroke-width="3" stroke-dasharray="7 5"/>
+  <circle cx="804" cy="192" r="6" fill="#125398" stroke="#fff" stroke-width="2"/>
+  <circle cx="804" cy="331" r="9" fill="#186043" stroke="#fff" stroke-width="2"/>
+  <circle cx="1056" cy="482" r="8" fill="#076960" stroke="#fff" stroke-width="2"/>
+  <rect x="29" y="543" width="1062" height="79" rx="10" fill="#fff" stroke="#d5e0ea" stroke-width="1.5"/>
+  <text x="49" y="576" font-size="21" font-weight="700" fill="#193349" text-anchor="start">The 00:15 point estimates the whole quarter hour.</text>
+  <text x="49" y="604" font-size="19.5" font-weight="400" fill="#485f73" text-anchor="start">The service does not combine five minutes of measurements with a separate ten-minute forecast.</text>
+</svg>

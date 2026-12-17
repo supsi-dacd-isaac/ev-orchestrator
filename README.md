@@ -4,6 +4,8 @@ FastAPI service that registers pilots and chargers, accepts live charging events
 
 **Only need a site forecast?** Start with [live connections or calendar only](docs/forecasters/integration.md). It lists the data, API calls and timing for each integration, from the first CSV to a 24-hour forecast. No charging policy is required for this workflow.
 
+**Which interval will I get?** The [illustrated forecast guide](docs/forecasters/timing.md) compares live and calendar-only runs at 23:55, 00:00 and 00:05 for the same 00:15 point.
+
 Licensed under the [MIT License](LICENSE). Copyright 2026 SUPSI.
 
 Examples below use placeholders (`YOUR_*`). Do not commit real `.env` files, API tokens, JWTs, or password hashes. Local E2E dumps under `tests/_e2e_*.json` can contain live tokens and are gitignored.

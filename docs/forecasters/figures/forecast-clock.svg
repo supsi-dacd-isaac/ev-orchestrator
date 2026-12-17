@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="642" viewBox="0 0 1120 642" role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">Three run times, one forecast interval</title>
+  <desc id="description">Each run targets midnight to 00:15. A 23:55 run projects the state for five minutes. The midnight run uses current data. At 00:05, five minutes have elapsed but the first point still covers all fifteen minutes.</desc>
+  <defs>
+    <pattern id="hatch" width="12" height="12" patternUnits="userSpaceOnUse">
+      <rect width="12" height="12" fill="#fff0d2"/>
+      <path d="M-3 3L3 -3M0 12L12 0M9 15L15 9" stroke="#f1d49d" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <rect x="0" y="0" width="1120" height="642" rx="0" fill="#f7f9fc"/>
+  <text x="36" y="49" font-size="34" font-weight="700" fill="#193349" text-anchor="start">Three run times, one forecast interval</text>
+  <text x="37" y="84" font-size="21" font-weight="400" fill="#485f73" text-anchor="start">The first point is 00:15 in every case. Each blue marker shows when the live calculation starts.</text>
+  <rect x="300" y="110" width="376" height="41" rx="8" fill="#e4ebf3"/>
+  <rect x="680" y="110" width="376" height="41" rx="8" fill="#d4eeeb"/>
+  <text x="488" y="137" font-size="20" font-weight="700" fill="#193349" text-anchor="middle">Previous day</text>
+  <text x="868" y="137" font-size="20" font-weight="700" fill="#076960" text-anchor="middle">First forecast interval</text>
+  <text x="37" y="136" font-size="20" font-weight="700" fill="#485f73" text-anchor="start">Site time</text>
+  <line x1="300" y1="191" x2="300" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="300" y="179" font-size="20" font-weight="400" fill="#485f73" text-anchor="middle">23:45</text>
+  <line x1="426" y1="191" x2="426" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="426" y="179" font-size="20" font-weight="400" fill="#485f73" text-anchor="middle">23:50</text>
+  <line x1="552" y1="191" x2="552" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="552" y="179" font-size="20" font-weight="400" fill="#485f73" text-anchor="middle">23:55</text>
+  <line x1="678" y1="191" x2="678" y2="521" stroke="#96b4bd" stroke-width="2"/>
+  <text x="678" y="179" font-size="20" font-weight="700" fill="#076960" text-anchor="middle">00:00</text>
+  <line x1="804" y1="191" x2="804" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="804" y="179" font-size="20" font-weight="400" fill="#485f73" text-anchor="middle">00:05</text>
+  <line x1="930" y1="191" x2="930" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="930" y="179" font-size="20" font-weight="400" fill="#485f73" text-anchor="middle">00:10</text>
+  <line x1="1056" y1="191" x2="1056" y2="521" stroke="#cad7e2" stroke-width="1.25"/>
+  <text x="1056" y="179" font-size="20" font-weight="700" fill="#076960" text-anchor="middle">00:15</text>
+  <text x="37" y="235" font-size="22" font-weight="700" fill="#193349" text-anchor="start">Early run</text>
+  <text x="37" y="260" font-size="18.5" font-weight="400" fill="#485f73" text-anchor="start">23:55 · 5 min lead</text>
+  <rect x="301" y="211" width="250" height="52" rx="7" fill="#d4f0e2"/>
+  <text x="426" y="244" font-size="20" font-weight="700" fill="#186043" text-anchor="middle">Live data</text>
+  <rect x="553" y="211" width="124" height="52" rx="7" fill="url(#hatch)"/>
+  <text x="615" y="244" font-size="18.5" font-weight="700" fill="#77420a" text-anchor="middle">Hold state</text>
+  <rect x="679" y="211" width="376" height="52" rx="7" fill="#c9eae8"/>
+  <text x="867" y="244" font-size="20" font-weight="700" fill="#085854" text-anchor="middle">Forecast · 15 min</text>
+  <line x1="552" y1="201" x2="552" y2="272" stroke="#125398" stroke-width="2.8" stroke-dasharray="6 4"/>
+  <circle cx="552" cy="206" r="6" fill="#125398" stroke="#fff" stroke-width="2"/>
+  <text x="37" y="317" font-size="22" font-weight="700" fill="#193349" text-anchor="start">On time</text>
+  <text x="37" y="342" font-size="18.5" font-weight="400" fill="#485f73" text-anchor="start">00:00 · zero lead</text>
+  <rect x="301" y="293" width="376" height="52" rx="7" fill="#d4f0e2"/>
+  <text x="489" y="326" font-size="20" font-weight="700" fill="#186043" text-anchor="middle">Live data through 00:00</text>
+  <rect x="679" y="293" width="376" height="52" rx="7" fill="#c9eae8"/>
+  <text x="867" y="326" font-size="20" font-weight="700" fill="#085854" text-anchor="middle">Forecast · 15 min</text>
+  <line x1="678" y1="283" x2="678" y2="354" stroke="#125398" stroke-width="2.8" stroke-dasharray="6 4"/>
+  <circle cx="678" cy="288" r="6" fill="#125398" stroke="#fff" stroke-width="2"/>
+  <text x="37" y="399" font-size="22" font-weight="700" fill="#193349" text-anchor="start">Late run</text>
+  <text x="37" y="424" font-size="18.5" font-weight="400" fill="#485f73" text-anchor="start">00:05 · 5 min elapsed</text>
+  <rect x="301" y="375" width="502" height="52" rx="7" fill="#d4f0e2"/>
+  <text x="552" y="408" font-size="20" font-weight="700" fill="#186043" text-anchor="middle">Live data available through 00:05</text>
+  <rect x="805" y="375" width="250" height="52" rx="7" fill="#e6edf4"/>
+  <text x="930" y="408" font-size="20" font-weight="700" fill="#485f73" text-anchor="middle">10 min left</text>
+  <line x1="804" y1="365" x2="804" y2="436" stroke="#125398" stroke-width="2.8" stroke-dasharray="6 4"/>
+  <circle cx="804" cy="370" r="6" fill="#125398" stroke="#fff" stroke-width="2"/>
+  <text x="37" y="481" font-size="22" font-weight="700" fill="#193349" text-anchor="start">First point</text>
+  <text x="37" y="506" font-size="18.5" font-weight="400" fill="#485f73" text-anchor="start">All three runs</text>
+  <line x1="300" y1="482" x2="658" y2="482" stroke="#a2b4c4" stroke-width="2"/>
+  <text x="489" y="473" font-size="19" font-weight="400" fill="#485f73" text-anchor="middle">Interval starts at 00:00</text>
+  <rect x="679" y="457" width="376" height="52" rx="7" fill="#086a64"/>
+  <text x="867" y="490" font-size="22" font-weight="700" fill="#ffffff" text-anchor="middle">00:00–00:15</text>
+  <circle cx="1056" cy="482" r="8" fill="#076960" stroke="#fff" stroke-width="2"/>
+  <rect x="29" y="543" width="1062" height="79" rx="10" fill="#fff" stroke="#d5e0ea" stroke-width="1.5"/>
+  <text x="49" y="576" font-size="21" font-weight="700" fill="#193349" text-anchor="start">00:15 labels the end of the first interval.</text>
+  <text x="49" y="604" font-size="19.5" font-weight="400" fill="#485f73" text-anchor="start">The point gives the mean number of connected vehicles and, where available, total energy in kWh.</text>
+</svg>
