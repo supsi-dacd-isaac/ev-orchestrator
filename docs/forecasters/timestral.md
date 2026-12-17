@@ -15,6 +15,8 @@ The output starts at the floored `origin_time + 15 minutes` and ends at `origin_
 
 The primary Timestral job supports live mode, a 15-minute frequency and 96 steps. The operator sends [connection events and completeness confirmations](integration.md#live-connections). The service reconstructs the regular series. A frozen export can run through an explicit `sim`, `reg` or `reg_prob` fallback if the watermark is missing or stale, or a requested first point needs a future live state. This requires `max_live_age_minutes`, `on_stale: "calendar_only"`, `fallback_kind` and `snapshot_id`. A missing checkpoint or insufficient lookback does not trigger it.
 
+For a live interval already in progress, the preview adjusts the first occupancy estimate and all its quantiles using observed vehicle-minutes **after inference**. The model history still ends at the last completed grid boundary. Energy remains unavailable. See [the 00:05 example](timing.md#live-at-0005).
+
 ## Runtime and configuration example
 
 Install the optional runtime with `uv sync --locked --extra timestral`, or build the image with `--build-arg INSTALL_TIMESTRAL=true`. Prepare the selected 123M or 209M parameter checkpoint with the repository's verification script.

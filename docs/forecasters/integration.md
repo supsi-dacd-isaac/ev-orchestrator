@@ -122,6 +122,12 @@ session_id=$(jq -n --arg id "$CHARGER_ID" --arg t "$CONNECTED_AT" '{
 
 The zeroes initialize required session fields. Store the returned `id` against the operator's connection reference. There can be multiple simultaneous sessions on one charger. A repeated POST creates another record. Reconcile a lost response before retrying. Keep `end_time` unset until unplugging, including when the battery is full.
 
+### Supply readings for a live interval in progress
+
+In the [preview's 00:05 example](timing.md#live-at-0005), record a cumulative kWh reading at 00:00 for each vehicle already charging, then another at 00:05 before the calculation. For a vehicle arriving at 00:03, the session starts at zero. Report any final session total at unplug. Use a common time across chargers and send [the feed confirmation](#confirm-feed-completeness) after delivering the events.
+
+If the controller already records these measurements, reuse them. In a forecast-only integration, an administrator can record readings via `POST /db/actions` with `id_cs`, `current_time` and the **cumulative** `energy_delivered_kwh` for the session alongside the other required action fields. The charging controller's `charging_update` event uses **incremental** kWh, which the service accumulates before saving. Avoid sending both for the same sample. Never invent a meter reading to fill a gap. Occupancy can still use the plug-in and unplug events when the model must supply the entire energy forecast.
+
 ### At unplug
 
 Use the saved `session_id` for this connection. Set `DISCONNECTED_AT` to the physical unplug time and `FINAL_KWH` to the numeric total for this visit, including zero when applicable.

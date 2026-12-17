@@ -108,6 +108,8 @@ For new curves, `forecast_context.interval_label` is `end`, `interval_minutes` g
 
 See [the same first point requested at three different times](timing.md#api-examples) and [which inputs are available five minutes into an interval](timing.md#live-at-0005).
 
+**Live first interval (preview).** For an interval in progress on either a scheduled or a manual run, `forecast_context.first_interval` describes which parts of the first point came from observations. Occupancy uses `vehicle_minutes` over `observed_minutes`. Energy uses `measured_energy_kwh` over `energy_observed_minutes`, which can be shorter. A null measured value means the model supplied all the energy. A measured zero is valid. Timestral omits the energy fields. The API has already adjusted the point and quantiles. Consumers should use them directly. See the [worked example and response fields](timing.md#verify-the-first-point).
+
 ## Generate on demand
 
 An administrator or the pilot's authenticated owner (user or user-adv) can run the configured job even when the schedule is off. Guest access is excluded. The inference worker consumes the normal `celery` queue. No changes to charging control, automatic scheduling, model selection or training candidates are made. Legacy jobs can still build a missing artifact from their session history. Managed versions use the activated fit.

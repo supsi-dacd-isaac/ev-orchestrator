@@ -24,6 +24,8 @@ Each timestamp marks the **end** of an interval. The point labelled 14:00 on a q
 
 The first point ends one step after the origin. A 96-point curve starting at 14:00 therefore describes 24 hours from 13:45 through 13:45 the following day in the absence of a clock change. Intervals have constant elapsed duration across changes of UTC offset. Live counts at the issue time can still be inputs. A vehicle can disconnect during the next interval, so that count is not a lower bound on the interval average.
 
+**An interval already in progress (preview).** A live run at 00:05 combines observed vehicle-minutes and available meter deltas with estimates for the uncovered time. The first point still ends at 00:15. [See the calculation for occupancy, energy and quantiles](timing.md#live-at-0005).
+
 **Upgrade note.** Refit earlier SIM, regression and probabilistic regression versions before use. Their saved targets are incompatible with these intervals. Prepare Timestral again and repeat evaluation with the interval-based context. Existing sessions and snapshots can be reused. Older benchmark results and published rows describe different targets and should be kept separate.
 
 ## Choose a pilot model

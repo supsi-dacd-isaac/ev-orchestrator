@@ -4,7 +4,7 @@
 
 [Calendar only](#calendar-only) · [Live at 23:55](#live-at-2355) · [Live at midnight](#live-at-midnight) · [Live at 00:05](#live-at-0005) · [API examples](#api-examples)
 
-> **Availability.** The early **live** example requires an API that reports `issue_lead_minutes` and `live_persistence_minutes` in `GET /forecaster/pilot/{pilot_id}/management`. These are preview features. [v0.3.1](https://github.com/supsi-dacd-isaac/ev-orchestrator/blob/v0.3.1/docs/forecasters/api.md#generate-on-demand) can run early with calendar data. When a live interval starts in the future, that version uses a configured calendar fallback or returns HTTP 409.
+> **Availability.** The early and late **live** examples describe preview features. The early run requires an API that reports `issue_lead_minutes` and `live_persistence_minutes` in `GET /forecaster/pilot/{pilot_id}/management`. For an interval in progress, look for `forecast_context.first_interval` in the response. [v0.3.1](https://github.com/supsi-dacd-isaac/ev-orchestrator/blob/v0.3.1/docs/forecasters/api.md#generate-on-demand) can run early with calendar data. When a live interval starts in the future, that version uses a configured calendar fallback or returns HTTP 409. At 00:05 it estimates the entire first interval without replacing its elapsed part with measurements.
 
 ![Three runs for the same 00:15 point. At 23:55 the live state is projected for five minutes, at midnight no projection is needed, and at 00:05 five minutes have elapsed.](figures/forecast-clock.svg)
 
@@ -57,18 +57,46 @@ The current count of 2 and the previous mean of 1.67 are inputs. Neither is the 
 
 ## Live at 00:05
 
-![A third vehicle arrived at 00:03. At 00:05 the simulator and regressions see three connections, Timestral still ends its history at midnight, and all four models return a full 15-minute estimate.](figures/live-late.svg)
+**In the preview, the 00:15 point combines observations with a forecast for the rest of the interval.** The worker starts five minutes after midnight. Two vehicles have stayed connected since midnight, a third joined at 00:03 and none has left. Assume the operator has confirmed all events through 00:05.
 
-**The first point is an updated estimate for the entire 00:00–00:15 interval.** Five minutes have elapsed. The service does not splice five minutes of measurements onto a separate ten-minute forecast.
+![The first five minutes contribute 12 vehicle-minutes and 0.60 kWh. The remaining ten contribute an estimated 30 vehicle-minutes and 2 kWh. The 00:15 point is 2.80 vehicles and 2.60 kWh.](figures/live-late.svg)
 
-| Model | Information used when the worker starts at 00:05 |
-| --- | --- |
-| `sim` | Initialises the full simulated interval from the three current connections. If enabled, the connection ages are 20, 15 and 2 minutes. The simulation does not replay the 00:03 arrival. |
-| `reg`, `reg_prob` | Use the current count of 3 and optional age groups at 00:05. Their quarter-hour history still ends at 00:00. |
-| Timestral | Uses complete quarter-hour averages through midnight. The 00:03 arrival first enters the occupancy series when the interval ending at 00:15 closes. |
-| `calendar_only` | Uses the same frozen history and target calendar as the earlier runs. |
+### Worked example
 
-At 00:05 the first interval is in progress, so the live persistence limit does not apply. To evaluate a forecast that had to be available by midnight, keep the earlier issue and check its actual availability time. Using the 00:05 result would give some models access to events inside the target interval. See [backtesting](validation.md).
+For a simple calculation, suppose the model returns a mean of **3 vehicles** and a total of **3 kWh** for a full 15-minute step. The service uses the model mean and average energy rate for the uncovered time. This is a proportional approximation using the existing model. No separate ten-minute model runs.
+
+| Quantity | Measured from 00:00 to 00:05 | Estimated from 00:05 to 00:15 | Published at the 00:15 timestamp |
+| --- | --- | --- | --- |
+| Occupancy | 2 × 3 + 3 × 2 = 12 vehicle-minutes | 3 × 10 = 30 vehicle-minutes | (12 + 30) / 15 = **2.80 vehicles** |
+| Energy | A delivered 0.50 kWh, B had finished charging and C delivered 0.10 kWh | 3 × 10/15 = 2.00 kWh | 0.60 + 2.00 = **2.60 kWh** |
+
+Only the **first** point changes. The same observed contribution and time weights apply to each available quantile. Occupancy stays between zero and the configured capacity. The next 95 values keep their original timestamps and predictions.
+
+### Which observations count?
+
+- **Occupancy** uses the overlap of each session with the elapsed part of the interval, including vehicles that have already unplugged. With a configured freshness check, coverage ends at the last accepted completeness confirmation. With no freshness check the service assumes complete event delivery through the start of calculation. A confirmation at 00:03 for a 00:05 run gives three observed minutes. If coverage ends at or before midnight the full point comes from the model.
+- **Energy** uses differences between timestamped cumulative kWh readings for the same connection. Vehicle A's counter went from 1.50 kWh at 00:00 to 2.00 kWh at 00:05. Vehicle B was already fully charged. Vehicle C plugged in at 00:03 with a zero baseline. A completed visit can use its final kWh at unplug. A power reading in kW alone cannot establish a measured energy total.
+- **Incomplete meters** can shorten energy coverage independently. The worker uses the latest common time through which it can account for the entire site from the interval start. If every connection is covered only through 00:02 with 0.20 kWh, the energy result is 0.20 + 3 × 13/15 = **2.80 kWh**. Without a usable common period it keeps the full model energy. A confirmed empty site contributes a measured zero.
+- **Model inputs** still differ. `sim`, `reg` and `reg_prob` see three current connections at 00:05. Timestral's model history ends at midnight with a mean of 1.67. Its first occupancy estimate also gets the observed five minutes after inference. Timestral has no energy output. `calendar_only` and a calendar fallback use no live observations.
+
+### Verify the first point
+
+The cockpit shows the observed durations under **On-demand forecast**. For the worked example, `forecast_context.first_interval` in the [POST result](api.md#generate-on-demand) or `GET /total_occupancy` contains the following site totals. `GET /total_energy` returns the adjusted energy value. Timestral omits the energy fields.
+
+```json
+{
+  "observed_until": "2027-01-08T00:05:00+00:00",
+  "observed_minutes": 5,
+  "vehicle_minutes": 12,
+  "energy_observed_until": "2027-01-08T00:05:00+00:00",
+  "energy_observed_minutes": 5,
+  "measured_energy_kwh": 0.6
+}
+```
+
+With zero energy coverage, `measured_energy_kwh` and `energy_observed_until` are null. The whole `first_interval` object is absent for an early or on-time run, a calendar-only calculation, a historical replay or a live run with no confirmed time inside the interval. The live persistence limit applies only to **future** starts. A delayed scheduled run uses the same rules as a manual run.
+
+For [backtesting](validation.md), keep the issue that was actually available by the decision time. The 00:05 update already includes information from inside the target interval and cannot stand in for a midnight prediction.
 
 ## API examples
 
