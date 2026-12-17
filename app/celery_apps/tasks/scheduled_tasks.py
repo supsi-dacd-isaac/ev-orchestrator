@@ -8,7 +8,7 @@ from app.celery_apps.scheduler import scheduler_app
 from app.celery_apps.task_names import GENERATE_PILOT_FORECAST
 from app.config import FORECAST_PRUNE_ORPHAN_REDBEAT, REDBEAT_REDIS_URL
 from app.services.ev_forecast.forecast_manifest import load_forecast_jobs
-from app.services.ev_forecast.scheduling import clock_aligned
+from app.services.ev_forecast.scheduling import clock_aligned, timing_options
 
 logger = get_task_logger(__name__)
 
@@ -27,7 +27,17 @@ def _sync_forecast_entry(job) -> None:
             logger.info("Removed RedBeat entry %s", entry_name)
         return
 
-    if clock_aligned(p):
+    lead = timing_options(getattr(job, "options", None))["issue_lead_minutes"]
+    kwargs = {"lead": lead, "period": p} if lead else {}
+    if lead:
+        # Shift the whole clock grid backwards. The worker keeps the full
+        # lead, even when it spans several intervals or crosses midnight.
+        offset = -lead % p
+        if p < 60:
+            schedule = crontab(minute=list(range(offset, 60, p)))
+        else:
+            schedule = crontab(minute=offset % 60, hour=list(range(offset // 60, 24, p // 60)))
+    elif clock_aligned(p):
         schedule = (
             crontab(minute=f"*/{p}")
             if p < 60
@@ -45,7 +55,7 @@ def _sync_forecast_entry(job) -> None:
         and current.task == GENERATE_PILOT_FORECAST
         and current.schedule == schedule
         and tuple(current.args or ()) == (job.id,)
-        and not current.kwargs
+        and (current.kwargs or {}) == kwargs
         and current.options == options
     ):
         return
@@ -55,6 +65,7 @@ def _sync_forecast_entry(job) -> None:
         task=GENERATE_PILOT_FORECAST,
         schedule=schedule,
         args=(job.id,),
+        kwargs=kwargs,
         app=scheduler_app,
         options=options,
     )

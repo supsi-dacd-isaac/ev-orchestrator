@@ -332,7 +332,8 @@ def configure_pilot_forecast_job(
         changes = payload.model_dump(mode="json", exclude_unset=True)
         protect_version(job, changes)
         merged = {k: changes.get(k, getattr(job, k)) for k in ("kind", "options", "timezone", "freq", "horizon")}
-        check_job(db, pilot_id, merged["kind"], merged["options"], merged["timezone"], merged["freq"], merged["horizon"])
+        check_job(db, pilot_id, merged["kind"], merged["options"], merged["timezone"], merged["freq"], merged["horizon"],
+                  job.predict_periodicity_minutes if changes.get("enabled", job.enabled) else None, job.sim_dt_hours)
         for k in ("options", "timezone", "freq", "horizon"):
             if k in changes:
                 setattr(job, k, changes[k])

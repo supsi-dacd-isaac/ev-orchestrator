@@ -4,11 +4,16 @@ from zoneinfo import ZoneInfoNotFoundError
 from fastapi import HTTPException
 from .input_modes import validate_options
 from .snapshots import get_snapshot
+from .scheduling import validate_timing
+import pandas as pd
 
 
-def check_job(db, pilot_id, kind, options, tz, freq, horizon):
+def check_job(db, pilot_id, kind, options, tz, freq, horizon, period=None, sim_dt_hours=None):
     try:
         config = validate_options(kind, options, tz, freq, horizon)
+        if period is not None and config.issue_lead_minutes:
+            step = (sim_dt_hours or 0) * 60 if kind == "sim" else pd.Timedelta(freq).total_seconds() / 60
+            validate_timing(period, step, options)
         if config.snapshot_id:
             get_snapshot(db, pilot_id, config.snapshot_id, datetime.now(timezone.utc))
     except (ValueError, TypeError, ZoneInfoNotFoundError) as error:

@@ -49,7 +49,8 @@ class Recipe(BaseModel):
             mode="json", exclude_unset=True, exclude_none=True
         )
         settings["options"]["input_mode"] = self.options.input_mode
-        settings["options"].pop("live_valid_at", None)
+        for name in ("live_valid_at", "issue_lead_minutes", "live_persistence_minutes"):
+            settings["options"].pop(name, None)
         settings.setdefault("lags", None)
         settings.update(
             sim_dt_hours=pd.Timedelta(self.freq) / pd.Timedelta(hours=1),

@@ -1,6 +1,7 @@
 """Site-specific inputs for forecast-only jobs. No code here calls a charging policy."""
 from typing import Annotated, Literal
 from uuid import UUID
+from .scheduling import DEFAULT_PERSISTENCE
 from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
@@ -32,6 +33,8 @@ class ForecastOptions(BaseModel):
     statistics_resolution_minutes: StatisticsResolution = 15
     regression: TreeOptions | None = None
     retrain_days: int | None = Field(default=None, ge=1, le=365)
+    issue_lead_minutes: int = Field(default=0, strict=True, ge=0, le=1440)
+    live_persistence_minutes: int = Field(default=DEFAULT_PERSISTENCE, strict=True, ge=0, le=1440)
     live_valid_at: AwareDatetime | None = None
     max_live_age_minutes: int | None = Field(default=None, gt=0)
     on_stale: Literal["skip", "calendar_only"] = "skip"

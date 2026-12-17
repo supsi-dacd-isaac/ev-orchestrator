@@ -1,4 +1,9 @@
+from datetime import datetime, timezone
+
 import redis
+from celery.signals import before_task_publish
+
+from app.celery_apps.task_names import GENERATE_PILOT_FORECAST
 from celery import Celery
 from celery.schedules import crontab
 from celery.utils.log import get_task_logger
@@ -43,6 +48,13 @@ scheduler_app.conf.update(
         "visibility_timeout": CELERY_VISIBILITY_TIMEOUT,
     },
 )
+
+
+@before_task_publish.connect(sender=GENERATE_PILOT_FORECAST)
+def _stamp_dispatch(headers=None, **kwargs):
+    # A delayed worker must not recalculate the target from its own clock.
+    if headers is not None:
+        headers["forecast_dispatched_at"] = datetime.now(timezone.utc).isoformat()
 
 
 def _purge_redbeat_and_broker() -> None:

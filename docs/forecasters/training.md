@@ -98,8 +98,24 @@ Set `schedule.enabled` to false for on-demand use alone. Activation does not tri
 
 The [illustrated timing guide](timing.md) compares dispatch, interval start and first point. It also shows how [live projection works before the interval](timing.md#live-at-2355) on APIs supporting a generation lead.
 
-Starting with v0.3.1, a **15-minute issue interval** schedules forecasts at **:00, :15, :30 and :45** every hour. The scheduler checks the registry once per minute. The first automatic issue is due at the next clock boundary **after registration**. For example, a job saved at 14:07 and registered at 14:08 is due at 14:15, then 14:30. Saving a change just before a boundary can miss that slot. Worker and queue delays can affect the actual publication time without shifting subsequent slots.
+With zero lead, a **15-minute issue interval** schedules forecasts at **:00, :15, :30 and :45** every hour. The scheduler checks the registry once per minute. The first automatic issue is due at the next clock boundary **after registration**. For example, a job saved at 14:07 and registered at 14:08 is due at 14:15, then 14:30. Saving a change just before a boundary can miss that slot. Worker and queue delays can affect the actual publication time without shifting subsequent slots.
 
 - Intervals shorter than an hour that divide 60 evenly use UTC minute boundaries. Whole-hour intervals that divide 24 hours evenly use UTC hour boundaries. Other intervals such as 7, 45 and 90 minutes keep an elapsed timer.
 - Existing 15-minute schedules realign on the first registry refresh after upgrading. You do not need to re-enable them or retrain a model. The management API's `next_estimate` shows the next nominal clock boundary even before the first issue. It does not confirm publication.
 - The issue interval, the time step of each predicted value and the retraining interval are independent. For a 15-minute output step and an issue at 14:15, the first point at 14:30 covers 14:15–14:30.
+
+### When a scheduled forecast expires
+
+The worker checks the dispatch time before starting and again before saving the results. A scheduled issue expires at the earlier of the **end of its first target interval** and the **next scheduled dispatch**. At that instant or later the worker skips it (`expired_slot`), preserving the previous forecast and its status. A queue delay never moves that issue to another interval.
+
+For a first interval of 00:00–00:15 and a dispatch at 23:55, an hourly job expires at **00:15**. With a 15-minute issue period and the same five-minute lead, the next dispatch at **00:10** supersedes it first. At 00:05 both jobs are still eligible. A live model can [combine measurements and estimates](timing.md#live-at-0005) for the interval in progress. The dispatch deadline applies only to scheduled jobs.
+
+### Generation lead and live persistence
+
+The schedule belongs to the pilot. Change it at activation or in **Overview** without retraining. Both settings accept whole minutes from 0 through 1,440. Existing schedules default to zero lead and 15 minutes of live persistence.
+
+- `schedule.issue_lead_minutes` advances the scheduled dispatch relative to the first interval start. For a 15-minute issue interval, a lead of 5 moves dispatches to **:10, :25, :40 and :55**. The output grid stays fixed. `next_estimate` refers to dispatch. Queue delays can reduce the available lead.
+- A positive lead requires a clock-aligned issue interval that is a multiple of the output step. With a live model, choose a lead within the persistence limit or configure a calendar fallback. Calendar-only jobs need no projection.
+- `schedule.live_persistence_minutes` limits how far to carry observations into the future for both scheduled and on-demand curves. Set it to 0 to require a fallback for any future start. It remains effective when the timer is off. The separate `max_live_age_minutes` controls whether the incoming feed is fresh enough to use.
+
+See the [timing examples and API request](integration.md#generate-before-the-interval-starts).

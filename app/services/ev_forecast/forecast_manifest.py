@@ -41,6 +41,8 @@ class ForecastJob:
     version_id: UUID | None = None
     guard_active: bool = False
     manual: ManualIssue | None = None
+    # Set on a dispatched copy only, never on the saved model recipe.
+    scheduled_until: datetime | None = None
 
 
 def forecast_artifacts_dir() -> Path:

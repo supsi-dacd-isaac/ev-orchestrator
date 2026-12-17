@@ -1078,7 +1078,8 @@ def create_forecast_job(payload: ForecastJobCreate, current_user: TokenData = De
         pilot = db.query(Pilot).filter(Pilot.id == payload.id_pilot).first()
         if not pilot:
             raise HTTPException(status_code=404, detail="Pilot not found")
-        check_job(db, payload.id_pilot, payload.kind, payload.options, payload.timezone, payload.freq, payload.horizon)
+        check_job(db, payload.id_pilot, payload.kind, payload.options, payload.timezone, payload.freq, payload.horizon,
+                  payload.predict_periodicity_minutes if payload.enabled else None, payload.sim_dt_hours)
         obj = ForecastJobDB(
             id=uuid4(),
             job_id=payload.job_id,
@@ -1144,7 +1145,8 @@ def c(
         data.pop('updated_at', None)
         protect_version(obj, data)
         get = lambda k: data.get(k, getattr(obj, k))
-        check_job(db, obj.id_pilot, get("kind"), get("options"), get("timezone"), get("freq"), get("horizon"))
+        check_job(db, obj.id_pilot, get("kind"), get("options"), get("timezone"), get("freq"), get("horizon"),
+                  get("predict_periodicity_minutes") if get("enabled") else None, get("sim_dt_hours"))
         # If renaming job_id, check uniqueness
         if 'job_id' in data and data['job_id'] != obj.job_id:
             conflict = db.query(ForecastJobDB).filter(ForecastJobDB.job_id == data['job_id']).first()

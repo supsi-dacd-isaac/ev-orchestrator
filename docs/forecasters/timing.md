@@ -4,7 +4,7 @@
 
 [Calendar only](#calendar-only) · [Live at 23:55](#live-at-2355) · [Live at midnight](#live-at-midnight) · [Live at 00:05](#live-at-0005) · [API examples](#api-examples)
 
-> **Availability.** The early and late **live** examples describe preview features. The early run requires an API that reports `issue_lead_minutes` and `live_persistence_minutes` in `GET /forecaster/pilot/{pilot_id}/management`. For an interval in progress, look for `forecast_context.first_interval` in the response. [v0.3.1](https://github.com/supsi-dacd-isaac/ev-orchestrator/blob/v0.3.1/docs/forecasters/api.md#generate-on-demand) can run early with calendar data. When a live interval starts in the future, that version uses a configured calendar fallback or returns HTTP 409. At 00:05 it estimates the entire first interval without replacing its elapsed part with measurements.
+> **Availability.** The early and late **live** examples describe features introduced in v0.3.2-rc.1. The early run requires an API that reports `issue_lead_minutes` and `live_persistence_minutes` in `GET /forecaster/pilot/{pilot_id}/management`. For an interval in progress, look for `forecast_context.first_interval` in the response. [v0.3.1](https://github.com/supsi-dacd-isaac/ev-orchestrator/blob/v0.3.1/docs/forecasters/api.md#generate-on-demand) can run early with calendar data. When a live interval starts in the future, that version uses a configured calendar fallback or returns HTTP 409. At 00:05 it estimates the entire first interval without replacing its elapsed part with measurements.
 
 ![Three runs for the same 00:15 point. At 23:55 the live state is projected for five minutes, at midnight no projection is needed, and at 00:05 five minutes have elapsed.](figures/forecast-clock.svg)
 

@@ -91,6 +91,8 @@ The snapshot is an immutable copy of completed sessions, scoped to one pilot. Op
 
 ### Unknown feed and fallback
 
+See [generation lead and live persistence](forecasters/integration.md#generate-before-the-interval-starts) to set the timer, request a future first interval and inspect projected connections. Direct jobs use the same schedule endpoint with null version IDs.
+
 A quiet site can have a known zero. A stopped feed cannot establish that. An operator or gateway can report that it has delivered a complete feed through a particular time via authenticated `POST /forecaster/pilot/{pilot_id}/forecast_feed` with `{"valid_at":"2026-11-04T08:00:00+01:00"}`, including during idle periods. Watermarks cannot move backwards or into the future.
 
 - Set `max_live_age_minutes` to the maximum acceptable age. A missing, stale or future watermark yields a skipped emission by default. The public GET then still returns the previous run, with its original timestamp.

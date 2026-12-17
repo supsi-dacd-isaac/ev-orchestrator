@@ -15,6 +15,7 @@ from app.models import ForecastJobDB, ForecastOperation
 from . import celery_pipeline as pipeline
 from .forecast_manifest import ManualIssue, job_from_row
 from .management import enqueue, now
+from .scheduling import timing_options
 
 log = logging.getLogger(__name__)
 TIMEOUT = timedelta(minutes=5)
@@ -25,11 +26,13 @@ UNSET = object()
 def _identity(row):
     """A new model or a changed legacy recipe invalidates a queued issue."""
     values = asdict(job_from_row(row))
-    for key in ("enabled", "predict_periodicity_minutes"):
+    for key in ("enabled", "predict_periodicity_minutes", "scheduled_until"):
         values.pop(key)
     if values["options"]:
         values["options"].pop("live_valid_at", None)
         values["options"].pop("retrain_days", None)
+        values["options"].pop("issue_lead_minutes", None)
+    values["options"] = values["options"] or {}
     digest = hashlib.sha256(json.dumps(values, default=str, sort_keys=True).encode())
     return {"job_id": str(row.id), "recipe": digest.hexdigest()}
 
@@ -75,7 +78,7 @@ def request_issue(db, pilot_id, expected_active=UNSET, forecast_at=None):
             origin = first - step
             options = job.options or {}
             if (
-                origin > now()
+                origin > now() + timedelta(minutes=timing_options(options)["live_persistence_minutes"])
                 and options.get("input_mode", "live") == "live"
                 and options.get("on_stale") != "calendar_only"
             ):

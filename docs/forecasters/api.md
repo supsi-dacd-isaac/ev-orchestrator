@@ -43,6 +43,8 @@ All paths below are relative to `/forecaster/pilot/{pilot_id}/management`. Each 
 
 HTTP 403 indicates insufficient rights, 404 an unknown operation, issue or index, 409 a configuration conflict and 422 invalid input. A 202 response can still lead to a failed operation. The overview lists up to 100 recent operations plus older ready versions and incomplete deletions, 100 snapshots and 96 issue times. Keep operation IDs for older results.
 
+Use `GET /management` to read `step_minutes`, `issue_lead_minutes` (default 0), `live_persistence_minutes` (default 15) and `next_estimate` (dispatch). Send both timing fields inside `schedule` and their previous values inside `expected_schedule` to `POST /management/activate`. Omitted timing settings retain their existing values. A conflicting previous value returns HTTP 409. See the [complete schedule example](integration.md#generate-before-the-interval-starts) and [timing constraints](training.md#generation-lead-and-live-persistence).
+
 ### Delete an inactive version
 
 In the cockpit, open **Forecast job → Overview → Other forecasters**. Click **Delete**, check the name and short ID, then choose **Confirm deletion**. To remove the active model, first activate a replacement. Turning off automatic forecasts keeps the model active for on-demand requests.
@@ -132,7 +134,8 @@ With a 15-minute output grid and 96 steps, the first timestamp is 14:00 and the 
 |---|---|
 | Calendar only | Compute using the selected frozen history and calendar at the requested times. |
 | Live, next step | Use the available live state with the job's usual freshness rules. |
-| Live, start requires future observations | Use the configured calendar fallback. Without one, return HTTP 409 and `future_live_data_unavailable`. |
+| Live, future start within `live_persistence_minutes` | [Project the current state](integration.md#what-happens-during-the-gap) to the first interval start. See `forecast_context.persistence`. |
+| Live, future start beyond the limit | Use the configured calendar fallback. Without one, return HTTP 409 and `future_live_data_unavailable`. |
 | Missing or stale watermark | Follow the existing skip or fallback setting. |
 
 Check `forecast_context.requested_model`, `model`, `input_mode` and `reason` for fallback use. A skip never substitutes an older forecast. The optional `expected_active` UUID guards against requesting a model after another operator switches it. Supply JSON null to require an unmanaged job.

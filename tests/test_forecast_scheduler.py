@@ -118,3 +118,42 @@ def test_custom_intervals_do_not_restart_at_hour_boundaries(monkeypatch, minutes
     assert entry.schedule.run_every == delta
     assert next_issue_estimate(minutes, now, None) is None
     assert next_issue_estimate(minutes, now, now.isoformat()) == now + delta
+
+
+@pytest.mark.parametrize("period,lead", [(15, 1), (15, 5), (15, 20), (30, 5), (60, 5), (120, 65), (1440, 10)])
+def test_advanced_clock_round_trip(monkeypatch, period, lead):
+    from app.services.ev_forecast.scheduling import scheduled_origin
+
+    cls = tasks.RedBeatSchedulerEntry
+    saved = []
+    monkeypatch.setattr(cls, "from_key", staticmethod(lambda key, app: saved[-1] if saved else None))
+    monkeypatch.setattr(cls, "save", lambda entry: saved.append(entry))
+    job = SimpleNamespace(id="advance", enabled=True, predict_periodicity_minutes=period,
+                          options={"issue_lead_minutes": lead})
+    tasks._sync_forecast_entry(job)
+    entry = saved[0]
+    assert entry.kwargs == {"period": period, "lead": lead}
+    entry.schedule = json.loads(json.dumps(entry.schedule, cls=RedBeatJSONEncoder), cls=RedBeatJSONDecoder)
+    tasks._sync_forecast_entry(job)
+    assert len(saved) == 1
+    origin = datetime(2026, 10, 25, tzinfo=timezone.utc)
+    for _ in range(5):
+        due = origin - timedelta(minutes=lead)
+        now = due - timedelta(seconds=17)
+        entry.schedule.nowfun = lambda: now
+        assert entry.schedule.remaining_estimate(now) == due - now
+        assert next_issue_estimate(period, now, None, lead) == due
+        assert scheduled_origin(period, due + timedelta(seconds=23), lead) == origin
+        origin += timedelta(minutes=period)
+
+
+def test_lead_validation_and_defaults():
+    from app.services.ev_forecast.scheduling import validate_timing
+
+    validate_timing(7, 15, {})
+    validate_timing(15, 15, {"issue_lead_minutes": 5})
+    validate_timing(60, 15, {"issue_lead_minutes": 20, "input_mode": "calendar_only"})
+    validate_timing(15, 15, {"issue_lead_minutes": 20, "on_stale": "calendar_only"})
+    for period, step, lead in [(7, 15, 1), (5, 15, 1), (15, 15, 16), (90, 15, 1)]:
+        with pytest.raises(ValueError):
+            validate_timing(period, step, {"issue_lead_minutes": lead})

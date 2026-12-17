@@ -9,7 +9,7 @@ from dataclasses import replace
 import pickle
 import sys
 import types
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -20,8 +20,10 @@ from sqlalchemy.orm import Session
 
 from app.models import Chargers, ChargingSessions, EvPilotForecastTimeseries
 from app.services.ev_forecast.forecast_manifest import ForecastJob, forecast_artifacts_dir
+from . import first_interval
 from .input_modes import ForecastOptions, validate_options, effective_mode, age_counts
 from .site_calendar import SiteCalendar
+from .scheduling import timing_options
 from .snapshots import decode_snapshot, get_snapshot
 from app.config import FORECAST_ARTIFACT_MAX_AGE_DAYS
 
@@ -283,11 +285,17 @@ def _quantile_dict_from_row(row: pd.Series) -> dict | None:
     return out or None
 
 
+class ForecastExpired(Exception):
+    """The first interval closed or a newer dispatch became due during inference."""
+
+
 class ForecastSuperseded(Exception):
     """The operator switched models or disabled this job during inference."""
 
 
-def _publish(db, job, points):
+def _publish(db, job, points, capacity):
+    if points:
+        first_interval.combine(points[0], capacity)
     if job.manual is not None:
         # The on-demand worker checks the current job and commits the points
         # together with its operation result, even when the schedule is off.
@@ -298,13 +306,21 @@ def _publish(db, job, points):
 
         # Switches use the same row lock. A slow inference must never replace a
         # newer active version's forecast after the switch has committed.
-        current = db.query(ForecastJobDB.id).filter_by(
+        current = db.query(ForecastJobDB).populate_existing().filter_by(
             id_pilot=job.id_pilot, job_id=job.id, enabled=True,
             active_version_id=job.version_id,
         ).with_for_update().first()
-        if current is None:
+        if (current is None or current.predict_periodicity_minutes != job.predict_periodicity_minutes
+                or timing_options(current.options) != timing_options(job.options)):
             raise ForecastSuperseded(job.id)
     db.add_all(points)
+    if job.scheduled_until is not None:
+        # The model, the row lock and staging the points can each take time.
+        # Leave the transaction uncommitted so the task can roll it back.
+        from .management import now
+        db.flush()
+        if now() >= job.scheduled_until:
+            raise ForecastExpired(job.id)
     db.commit()
 
 
@@ -316,7 +332,8 @@ def _persist_reg_like(
     use_pdf: bool,
     run_at: datetime,
     forecast_anchor: pd.Timestamp | datetime,
-    context=None,
+    context: dict,
+    capacity: int,
 ) -> int:
     """
     ``forecast_anchor`` is the time index of the last formatted input row (as-of instant the
@@ -349,7 +366,7 @@ def _persist_reg_like(
             )
         )
         count += 1
-    _publish(db, job, to_add)
+    _publish(db, job, to_add, capacity)
     return count
 
 
@@ -360,7 +377,8 @@ def _persist_sim(
     *,
     run_at: datetime,
     start_time: pd.Timestamp,
-    context=None,
+    context: dict,
+    capacity: int,
 ) -> int:
     artifact = job.artifact_path
     to_add: list[EvPilotForecastTimeseries] = []
@@ -380,7 +398,7 @@ def _persist_sim(
                 quantiles_json=None,
             )
         )
-    _publish(db, job, to_add)
+    _publish(db, job, to_add, capacity)
     return len(to_add)
 
 
@@ -434,8 +452,15 @@ def output_step(job: ForecastJob) -> pd.Timedelta:
     return pd.Timedelta(job.freq)
 
 
+def current_origin(job: ForecastJob, at: datetime) -> datetime:
+    grid = pd.Timestamp(at)
+    if job.kind == "sim":
+        return _floor_to_sim_step(grid, job.sim_dt_hours).to_pydatetime()
+    return grid.floor(job.freq).to_pydatetime()
+
+
 def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | None = None,
-                     replay: bool = False, candidate=None) -> dict | pd.DataFrame:
+                     scheduled_start: datetime | None = None, replay: bool = False, candidate=None) -> dict | pd.DataFrame:
     """Replay uses historical issue times and never writes to the published series."""
     from app.services.ev_forecast.ev_total_forecaster import (  # noqa: WPS433
         ForecasterReg,
@@ -448,9 +473,10 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
         raise ValueError("Forecast issue requires a timezone")
     run_at = run_at.astimezone(timezone.utc)
     options = validate_options(job.kind, job.options, job.timezone, job.freq, job.horizon)
-    # A custom start is the FIRST target. Only move the output clock forward
-    # for a calendar profile. Never project live sessions into an unknown state.
+    # Keep observed time separate from the first interval start. Only an
+    # explicit historical on-demand request moves the observation cutoff.
     target = job.manual.first_target if job.manual else None
+    origin = scheduled_start
     if target is not None:
         origin = target - output_step(job)
         if target <= run_at:
@@ -459,7 +485,8 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
         raise ValueError("Replay requires a pinned version")
     kind, mode, reason = ((job.kind, options.input_mode, "replay") if replay
                           else effective_mode(job.kind, options, run_at))
-    if target is not None and origin > run_at and options.input_mode == "live":
+    if (origin is not None and origin > run_at + timedelta(minutes=options.live_persistence_minutes)
+            and options.input_mode == "live"):
         if options.on_stale != "calendar_only":
             return {"status": "skipped", "reason": "future_live_data_unavailable", "rows": 0}
         kind, mode, reason = options.fallback_kind or job.kind, "calendar_only", "future_live_data_unavailable"
@@ -484,6 +511,23 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
         context.update(trigger="on_demand", request_id=str(job.manual.request_id))
         if target is not None:
             context["forecast_at"] = target.isoformat()
+    if scheduled_start is not None:
+        context.update(trigger="scheduled", issue_lead_minutes=options.issue_lead_minutes,
+                       forecast_at=(origin + output_step(job)).isoformat())
+    projection = None
+    if origin is not None and origin > run_at and mode == "live":
+        from .persistence import project_connections
+        projection = project_connections(db, job.id_pilot, run_at, origin, options)
+        context["persistence"] = projection.summary
+    if mode == "live" and not replay:
+        start = origin or current_origin(job, run_at)
+        # With completeness checks enabled, newer individual events do not
+        # establish that the entire site's observations are complete.
+        cutoff = options.live_valid_at if options.max_live_age_minutes else run_at
+        if start < cutoff <= run_at < start + output_step(job):
+            context["first_interval"] = first_interval.observe(
+                db, job.id_pilot, start, cutoff, energy=kind != "timestral",
+            )
     snapshot = None
     if mode == "calendar_only" and not replay:
         try:
@@ -494,7 +538,7 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
                        export_available_from=snapshot.created_at.isoformat())
         job = calendar_job(job, kind, snapshot.id)
     if kind == "timestral":
-        return _run_timestral(db, job, options, calendar, run_at, context, replay=replay)
+        return _run_timestral(db, job, options, calendar, run_at, context, replay=replay, origin=origin)
     context["statistics_resolution_minutes"] = options.statistics_resolution_minutes
     if replay:
         model, ensure_meta = candidate, {}
@@ -524,15 +568,21 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
         # Use current wall-clock time as simulation origin so observed_counts
         # reflects vehicles that are connected RIGHT NOW, not historical data.
         now = pd.Timestamp(run_at)
-        start_time = pd.Timestamp(origin) if target is not None else _floor_to_sim_step(now, job.sim_dt_hours)
+        start_time = pd.Timestamp(origin) if origin is not None else _floor_to_sim_step(now, job.sim_dt_hours)
         # Query active sessions at actual now, NOT at the floored start_time.
         # Sessions that connected after the floor boundary (e.g. at 13:07 when
         # floor is 13:00) would fail start_time <= floored_at and be missed,
         # causing observed_counts=None and a zero-occupancy forecast.
         live = mode == "live"
-        counts = _observed_counts_at(db, job.id_pilot, now) if live else None
+        counts = None
         ages = None
-        if live and options.use_connection_ages:
+        if projection is not None:
+            counts = {key: len(values) for key, values in projection.ages.items()}
+            if options.use_connection_ages:
+                ages = projection.ages
+        elif live:
+            counts = _observed_counts_at(db, job.id_pilot, now)
+        if projection is None and live and options.use_connection_ages:
             sessions = (db.query(ChargingSessions.id_charger, ChargingSessions.start_time)
                         .join(Chargers, ChargingSessions.id_charger == Chargers.id)
                         .filter(Chargers.id_pilot == job.id_pilot, ChargingSessions.start_time <= now,
@@ -551,6 +601,7 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
             power_kw=job.sim_power_kw,
             start_time=start_time,
             observed_counts=counts, observed_ages=ages, input_mode=mode, calendar=calendar,
+            projected_energy=projection.energy if projection else None,
         )
         cap = options.capacity if options.capacity is not None else _pilot_capacity(db, job.id_pilot)
         pred["connected_evs"] = pred.connected_evs.clip(0, cap)
@@ -560,7 +611,7 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
                 "presence": pred.connected_evs.to_numpy(),
                 "energy_consumed": pred.energy_delivered_kwh.to_numpy(),
             })
-        n = _persist_sim(db, job, pred, run_at=run_at, start_time=start_time, context=context)
+        n = _persist_sim(db, job, pred, run_at=run_at, start_time=start_time, context=context, capacity=cap)
         return {**out_base, "status": "ok", "rows": n}
 
     if not isinstance(model, (ForecasterReg, ForecasterRegProb)):
@@ -574,7 +625,7 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
     # Use one clock reading for the lookback, calendar, live count and output
     # grid. Recent history may be entirely empty during a prolonged idle period.
     now = pd.Timestamp(run_at)
-    anchor = pd.Timestamp(origin) if target is not None else now.floor(model.freq)
+    anchor = pd.Timestamp(origin) if origin is not None else now.floor(model.freq)
     cutoff = anchor - (model.history_steps + 1) * model.delta
     if mode == "calendar_only":
         X, _, _, history = model.format(inference=True, as_of=anchor, with_history=True)
@@ -587,7 +638,7 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
         current = int(df.end_time_connection.isna().sum())
         X.loc[:, "presence_now"] = current
         if options.use_connection_ages:
-            for name, values in age_counts(df.start_time, df.end_time_connection, pd.DatetimeIndex([now])).items():
+            for name, values in age_counts(df.start_time, df.end_time_connection, pd.DatetimeIndex([anchor if projection else now])).items():
                 X.loc[:, name] = values[0]
     probabilistic = job.kind == "reg_prob"
     if probabilistic and not isinstance(model, ForecasterRegProb):
@@ -600,14 +651,14 @@ def run_forecast_job(db: Session, job: ForecastJob, *, issue_time: datetime | No
     if replay:
         return pred
     n = _persist_reg_like(
-        db, job, pred, use_pdf=probabilistic, run_at=run_at, forecast_anchor=anchor, context=context,
+        db, job, pred, use_pdf=probabilistic, run_at=run_at, forecast_anchor=anchor, context=context, capacity=capacity,
     )
     return {**out_base, "status": "ok", "rows": n}
 
 
-def _run_timestral(db, job, options, calendar, run_at, context, *, replay=False):
+def _run_timestral(db, job, options, calendar, run_at, context, *, replay=False, origin=None):
     from .timestral_adapter import get_timestral_weights_dir, forecast_timestral
-    anchor = pd.Timestamp(run_at).floor("15min")
+    anchor = pd.Timestamp(origin) if origin is not None else pd.Timestamp(run_at).floor("15min")
     index = pd.date_range(end=anchor, periods=options.history_weeks * 672, freq="15min").tz_convert(job.timezone)
     known_since = db.query(func.min(ChargingSessions.start_time)).join(
         Chargers, Chargers.id == ChargingSessions.id_charger,
@@ -634,8 +685,8 @@ def _run_timestral(db, job, options, calendar, run_at, context, *, replay=False)
     cap = options.capacity if options.capacity is not None else _pilot_capacity(db, job.id_pilot)
     pred = forecast_timestral(history, future, weights_dir=get_timestral_weights_dir(options.timestral_size),
                               calendar_features=features, capacity=cap)
-    context.update(size_millions=options.timestral_size, history_weeks=options.history_weeks, history_through=index[-1].isoformat())
+    context.update(size_millions=options.timestral_size, history_weeks=options.history_weeks, history_through=min(index[-1], pd.Timestamp(run_at)).isoformat())
     if replay:
         return pred
-    count = _persist_reg_like(db, job, pred, use_pdf=True, run_at=run_at, forecast_anchor=anchor, context=context)
+    count = _persist_reg_like(db, job, pred, use_pdf=True, run_at=run_at, forecast_anchor=anchor, context=context, capacity=cap)
     return {"status": "ok", "rows": count, "artifact_trained": False}

@@ -122,6 +122,22 @@ session_id=$(jq -n --arg id "$CHARGER_ID" --arg t "$CONNECTED_AT" '{
 
 The zeroes initialize required session fields. Store the returned `id` against the operator's connection reference. There can be multiple simultaneous sessions on one charger. A repeated POST creates another record. Reconcile a lost response before retrying. Keep `end_time` unset until unplugging, including when the battery is full.
 
+### Optional live power
+
+Connection events alone support occupancy persistence. If an existing charging integration records actions, reuse them. The forecast reads `current_power_kw` from the latest action for the session. A forecast-only operator with no power measurement can skip this step. Avoid substituting the rated charger power or a zero for a missing reading.
+
+For a forecast-only site an administrator can record a real measurement with `POST /db/actions` using the session UUID. For example, suppose the preceding 15-minute average was 11 kW, the session has delivered 4.2 kWh and the vehicle is still charging. The two probability fields are required by the action schema and unused by persistence. This database endpoint stores a record without requesting a control decision. Use a single writer and avoid duplicating actions recorded by the controller.
+
+```bash
+jq -n --arg session "$session_id" --arg t "$MEASURED_AT" '{
+  id_cs:$session, current_time:$t, current_power_kw:11,
+  energy_delivered_kwh:4.2, is_fully_charged:false,
+  probability_disconnection:0, cumulative_duration_probability:0
+}' | api "$EV_API/db/actions" --data-binary @-
+```
+
+Use an offset-aware `MEASURED_AT` and actual readings. To use the last power for a projection, deliver the reading before forecast generation and within the [accepted age](#what-happens-during-the-gap). Continue to report feed completeness separately.
+
 ### Supply readings for a live interval in progress
 
 In the [preview's 00:05 example](timing.md#live-at-0005), record a cumulative kWh reading at 00:00 for each vehicle already charging, then another at 00:05 before the calculation. For a vehicle arriving at 00:03, the session starts at zero. Report any final session total at unplug. Use a common time across chargers and send [the feed confirmation](#confirm-feed-completeness) after delivering the events.
@@ -164,8 +180,9 @@ This call records a single timestamp, called the **watermark**. It creates no se
 | --- | --- | --- |
 | No `max_live_age_minutes` | Uses stored data even if the feed stopped | Same for the current forecast. Missing unplug events can leave vehicles connected indefinitely. |
 | Confirmation missing or older than the configured threshold, action `skip` | No new publication. The last successful curve stays available. | HTTP 409 with `stale_live_feed` for a current request |
-| The requested first point requires a future live state and no fallback exists | The timer runs for the current time | HTTP 409 with `future_live_data_unavailable`, even with a fresh feed |
-| Either problem with a configured calendar fallback | A stale feed selects the frozen model | Uses the frozen model and reports the reason |
+| Fresh live state, first interval starts within the persistence limit | Carries connections forward to the interval start | Same when `forecast_at` is supplied |
+| Gap exceeds the limit and no fallback exists | An enabled schedule with this lead is rejected | HTTP 409 with `future_live_data_unavailable` |
+| Stale feed or excessive gap with a configured calendar fallback | Uses the frozen model | Uses the frozen model and reports the reason |
 
 In **Feed freshness**, set **Maximum age (minutes)**, choose **Use frozen profile**, select a fallback model and create or select a snapshot. For the API, run the [snapshot step](#calendar-only), then use the following live options in place of the skip example.
 
@@ -213,7 +230,41 @@ activation=$(printf '%s\n' "$current" | jq -e --arg id "$version" --argjson auto
   api "$M/activate" -d "$activation"
 ```
 
-Activation does not generate a curve immediately. From v0.3.1, the scheduler checks for changes once per minute and issues 15-minute forecasts at **:00, :15, :30 and :45**, starting with the next boundary after registration. See [automatic forecast times](training.md#automatic-forecast-times). To change the data source of a managed version, train and activate a new candidate. To change only the existing timer's enabled flag, PATCH `$P/forecast_job` with `{"enabled":true}` or `{"enabled":false}`.
+Activation does not generate a curve immediately. With zero lead, the scheduler checks for changes once per minute and issues 15-minute forecasts at **:00, :15, :30 and :45**, starting with the next boundary after registration. See [automatic forecast times](training.md#automatic-forecast-times). To change the data source of a managed version, train and activate a new candidate. To change only the existing timer's enabled flag, PATCH `$P/forecast_job` with `{"enabled":true}` or `{"enabled":false}`.
+
+## Generate before the interval starts
+
+In **Forecast job → Overview**, set **Automatic forecasts** to every 15 minutes and **Generation lead (minutes)** to 5. For a live job leave **Live persistence limit (minutes)** at 15. Check the preview and save. The same controls are in **Guided setup → Activate**. The API must expose both fields in `GET /management`. Older deployments such as v0.3.1 lack these controls.
+
+| How the forecast starts | Calculation | First interval | First point | Gap to project with a live feed |
+| --- | --- | --- | --- | --- |
+| Timer, zero lead | 15:45 | 15:45–16:00 | 16:00 | None |
+| Timer, 5 minutes early | 15:40 | 15:45–16:00 | 16:00 | 5 minutes |
+| Manual request for 16:15 | 15:59 | 16:00–16:15 | 16:15 | 1 minute |
+
+These examples assume immediate execution. The lead is relative to the **start** of the first interval. A request for 16:15 at 15:59 never waits for 16:00. An empty POST always generates the current curve, independently of the timer.
+
+To update just the schedule with the API, reuse the active version and the previous schedule, including the retraining setting. Both IDs are null for a direct job. If another operator edits the schedule first, read it again and review the changes before retrying.
+
+```bash
+timing=$(api "$M" | jq -e '
+  select(has("issue_lead_minutes") and has("live_persistence_minutes"))
+  | .active_version_id as $id
+  | {enabled, predict_periodicity_minutes, issue_lead_minutes,
+     live_persistence_minutes, retrain_days} as $old
+  | {version_id:$id, expected_active:$id, expected_schedule:$old,
+     schedule:($old + {enabled:true, predict_periodicity_minutes:15,
+                       issue_lead_minutes:5, live_persistence_minutes:15})}') &&
+  api "$M/activate" -d "$timing"
+```
+
+### What happens during the gap
+
+Keep sending [live events](#live-connections) and completeness confirmations normally. No extra API call is required. The service checks feed freshness independently. With usable data, it holds the known vehicles connected up to the first interval start and advances their connection ages. From there the selected model predicts arrivals, departures and demand normally. The projection stays in memory and creates no session or meter readings.
+
+- For each open session the service uses the most recent power available at calculation time. A connection reading is instantaneous. A charging update provides the preceding quarter-hour average as an estimate. Readings older than `max_live_age_minutes` (15 minutes if unset), invalid readings and missing values are unknown. A vehicle that finished charging remains connected at zero power.
+- An 11 kW vehicle projected for one minute accounts for 11/60 ≈ 0.183 kWh **before** the first interval. `sim` adjusts the remaining session energy. `reg` and `reg_prob` use the projected count and, if enabled, ages. Their energy history uses completed sessions only. Timestral extends the occupancy history and returns no energy. Gap energy never contributes to the first forecast point.
+- Inspect `forecast_context.persistence` when a projection was applied. `observed_at`, `projected_until` and `minutes` describe the gap. `connections` and `power_sources` show coverage. `known_power_kw` and `known_energy_kwh` sum only known readings. They are null when all connected vehicles lack valid power. With no connected vehicles both are zero.
 
 ## Request or read a forecast
 
@@ -239,6 +290,8 @@ request_forecast() {
   printf '%s\n' "$reply" | jq '{run_at,origin_time,forecast_context,count:(.points|length),first:.points[0],last:.points[-1]}'
 }
 request_forecast '{}'
+# At 15:59 in Brussels on this winter date, request 16:00–16:15 as the first interval.
+request_forecast '{"forecast_at":"2026-12-18T16:15:00+01:00"}'
 ```
 
 For a scheduled feed, the consumer can simply read the latest series. Check the origin, version, effective mode and first timestamp. The two reads can straddle a new publication. Use the single POST result when both quantities must come from one specific request.
@@ -255,6 +308,6 @@ With a 15-minute step, **14:00 covers [13:45, 14:00)**. A plug-in exactly at 14:
 - `occupancy` and its quantiles represent the interval mean and stay within zero and simultaneous plug capacity.
 - `energy_kWh` is the total energy for the same interval. With 2 kWh in 15 minutes the mean power is 2 ÷ 0.25 = 8 kW. The response omits a redundant power field. With other step widths divide by the actual duration in hours. When training regressions from session totals, energy is allocated uniformly over the connection. This is an estimate. Timestral returns null energy.
 - The 96 points from 14:00 to 13:45 the next day cover 24 hours starting at 13:45, assuming no clock change. To cover the 24 hours **starting at 14:00**, request a first point of **14:15**. Specify a UTC offset and align the timestamp to the output grid.
-- For a 14:00 first point the required origin is 13:45. At 13:30 the live state at 13:45 is unknown. At 13:45 a current request can use the live feed. For historical evaluation use a [backtest](validation.md).
+- For a 14:00 first point the required origin is 13:45. At 13:30 the default 15-minute limit allows projection to 13:45 with a fresh feed. At 13:45 a current request can use the live feed. For historical evaluation use a [backtest](validation.md).
 
 [API reference](api.md) · [Training settings](training.md) · [Model upgrade and timestamp conventions](README.md#interpreting-a-forecast-point)

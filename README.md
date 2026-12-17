@@ -416,7 +416,7 @@ Authorization: Bearer OPERATOR_TOKEN
 ### 4. Optional pilot forecast
 
 1. **Choose the data source.** With [`calendar_only`](docs/forecasters/integration.md#calendar-only), import completed visits and freeze a snapshot. No messages are needed between files. With [`live`](docs/forecasters/integration.md#live-connections), record each actual plug-in and unplug. If freshness checks are enabled, also report how far the feed is complete.
-2. **Train and activate** a version with the [cockpit or API](docs/forecasters/integration.md#train-and-activate). Select `sim`, `reg`, `reg_prob` or live-only CPU `timestral`. Choose automatic scheduling independently. The [training example](docs/forecasters/examples/candidate.py) stops after evaluation.
+2. **Train and activate** a version with the [cockpit or API](docs/forecasters/integration.md#train-and-activate). Select `sim`, `reg`, `reg_prob` or live-only CPU `timestral`. Choose automatic scheduling independently. [Set a generation lead](docs/forecasters/integration.md#generate-before-the-interval-starts) to run at 15:40 for 15:45–16:00. Live jobs can carry current connections to the interval start for up to 15 minutes by default, including on-demand requests. The [training example](docs/forecasters/examples/candidate.py) stops after evaluation.
 3. **Generate or read.** `POST /forecaster/pilot/{pilot_id}/forecast` with `{}` publishes a fresh curve even when the timer is off. Supply `forecast_at` for a separate curve starting at a chosen timestamp. The [latest-series GETs](docs/forecasters/api.md#pilot-routes) only read previously published results.
 
 For a 15-minute grid, [14:00 represents 13:45–14:00](docs/forecasters/integration.md#what-the-1400-point-means). Occupancy is the mean number connected, energy is total kWh when available. The [handbook](docs/forecasters/README.md) covers model settings, probability bounds, validation and upgrades.
@@ -523,7 +523,7 @@ Unless noted, routes require `Authorization: Bearer …`.
 
 - Each pilot has `timezone_name` (default `Europe/Zurich`).
 - Naive event timestamps are pilot-local, stored as UTC, and shown again in the pilot timezone.
-- Per-charger statistics use the local hour of connection. Pilot forecasts have separate settings for [history resolution, output step, schedule and retraining](docs/forecasters/README.md#four-different-time-settings).
+- Per-charger statistics use the local hour of connection. Pilot forecasts have separate settings for [history resolution, output step, schedule and retraining](docs/forecasters/README.md#forecast-time-settings).
 - Suggested power is clamped to `nominal_power`. A fully charged vehicle is not told to charge.
 
 ## Tests

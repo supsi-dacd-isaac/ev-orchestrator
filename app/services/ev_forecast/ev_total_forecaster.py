@@ -407,7 +407,13 @@ class ForecasterSim:
         final_counts = {s: len(self.state[s]) for s in self.state}
         return {"removed": removed, "added": added, "final_counts": final_counts}
 
-    def _sample_observed_residual(self, station, when, age, power_kw) -> tuple[float, float]:
+    def _sample_observed_residual(self, station, when, age, power_kw, projection=None) -> tuple[float, float]:
+        # Age includes the projected gap. Replace the nominal consumption for
+        # that gap with measured-power persistence, without counting it twice.
+        spent = power_kw * age
+        if projection is not None:
+            hours, kwh = projection
+            spent = power_kw * max(age - hours, 0) + kwh
         started_at = self._local_time(when - pd.Timedelta(hours=age))
         for key in self._pool_keys(station, started_at):
             pool = self.session_dists.get(key)
@@ -417,7 +423,7 @@ class ForecasterSim:
             survivors = pool[(durations > age) & (energies <= power_kw * durations)]
             if len(survivors) >= 4 or (len(key) <= 2 and len(survivors)):
                 duration, energy = survivors[self.rng.integers(len(survivors))]
-                return float(duration - age), float(max(energy - power_kw * age, 0.0))
+                return float(duration - age), float(max(energy - spent, 0.0))
 
         # The active session can outlive the completed durations in training.
         # Use the observed tail spread for its residual stay and zero energy:
@@ -431,9 +437,9 @@ class ForecasterSim:
             return float(max(tail[self.rng.integers(len(tail))] - tail_start, 0.25)), 0.0
 
         duration, energy = (8.0, 30.0) if station in self.station_capacities else (2.0, 10.0)
-        return max(duration - age, 0.25), max(min(energy, power_kw * duration) - power_kw * age, 0.0)
+        return max(duration - age, 0.25), max(min(energy, power_kw * duration) - spent, 0.0)
 
-    def _initialize_observed_ages(self, when, counts, ages, power_kw) -> None:
+    def _initialize_observed_ages(self, when, counts, ages, power_kw, projected_energy=None) -> None:
         if counts is None:
             counts = {station: len(values) for station, values in ages.items()}
         for station, count in counts.items():
@@ -443,7 +449,8 @@ class ForecasterSim:
                 age = station_ages[i] if i < len(station_ages) else None
                 if age is None or not np.isfinite(age) or age < 0:
                     age = 0.0
-                duration, energy = self._sample_observed_residual(station, when, age, power_kw)
+                gap = projected_energy[station][i] if projected_energy else None
+                duration, energy = self._sample_observed_residual(station, when, age, power_kw, gap)
                 connected[self._gen_ev_id()] = {"remaining_time": duration, "remaining_energy": energy}
 
     def _warm_up(self, start, dt_hours, power_kw, profiles, calendar) -> None:
@@ -472,6 +479,7 @@ class ForecasterSim:
         observed_ages: dict[str, list[float]] | None = None,
         input_mode: str = "live",
         calendar=None,
+        projected_energy: dict[str, list[tuple[float, float] | None]] | None = None,
     ) -> pd.DataFrame:
         """Run a forward simulation and return presence / energy time series.
 
@@ -500,9 +508,13 @@ class ForecasterSim:
             if input_mode == "calendar_only":
                 self._warm_up(start_time, dt_hours, power_kw, profiles, calendar)
             elif observed_ages is not None:
-                self._initialize_observed_ages(start_time, observed_counts, observed_ages, power_kw)
+                self._initialize_observed_ages(start_time, observed_counts, observed_ages, power_kw, projected_energy)
             elif observed_counts is not None:
                 self.update(time_index=start_time, observed_stations_evs=observed_counts)
+                for station, gaps in (projected_energy or {}).items():
+                    for ev, gap in zip(self.state[station].values(), gaps):
+                        if gap is not None:
+                            ev["remaining_energy"] = max(0.0, ev["remaining_energy"] - gap[1])
 
             step = pd.Timedelta(hours=dt_hours)
             for k in range(steps):

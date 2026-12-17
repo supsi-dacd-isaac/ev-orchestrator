@@ -143,3 +143,15 @@ def test_site_closure_suppresses_arrivals_and_keeps_residual_connections():
     assert closed_forecast.connected_evs.iloc[0] == 1
     assert closed_forecast.connected_evs.iloc[64:].sum() == 0
     assert open_forecast.connected_evs.iloc[-1] == 1
+
+
+def test_persisted_energy_is_deducted_once_before_first_interval():
+    starts = pd.date_range("2026-01-05 08:00", periods=12, freq="W-MON", tz=TIMEZONE)
+    model = ForecasterSim(_sessions(starts, duration=2, energy=6), rng=np.random.default_rng(1))
+    when = pd.Timestamp("2026-04-06 09:00", tz=TIMEZONE)
+    # Nominal charging at 4 kW for 45 minutes, then a measured 2 kW for
+    # the last 15 minutes. The projected half kWh is outside the forecast.
+    duration, remaining = model._sample_observed_residual("a", when, 1, 4, (.25, .5))
+    assert duration == 1 and remaining == pytest.approx(2.5)
+    assert model._sample_observed_residual("a", when, 1, 4, (.25, 0))[1] == 3
+    assert model._sample_observed_residual("a", when, 1, 4, None)[1] == 2

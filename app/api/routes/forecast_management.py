@@ -28,7 +28,7 @@ from app.services.ev_forecast.celery_pipeline import (
 )
 from app.services.ev_forecast.evaluation import occupancy, series, session_energy
 from app.services.ev_forecast.history import Discovery, bulk_history, describe_history
-from app.services.ev_forecast.scheduling import next_issue_estimate
+from app.services.ev_forecast.scheduling import next_issue_estimate, timing_options, validate_timing
 from app.services.ev_forecast.site_calendar import SiteCalendar
 
 
@@ -101,10 +101,11 @@ def overview(ctx=Depends(scope)):
         .limit(96)
     )
     last = row.last_result or {}
+    timing = timing_options(row.options)
     next_estimate = None
     if row.enabled:
         next_estimate = next_issue_estimate(
-            row.predict_periodicity_minutes, mg.now(), last.get("at")
+            row.predict_periodicity_minutes, mg.now(), last.get("at"), timing["issue_lead_minutes"]
         )
     summaries = []
     for r in ops:
@@ -114,6 +115,8 @@ def overview(ctx=Depends(scope)):
         }
         summaries.append(item)
     return {
+        **timing,
+        "step_minutes": row.sim_dt_hours * 60 if row.kind == "sim" else pd.Timedelta(row.freq).total_seconds() / 60,
         "version_deletion": True,
         "active_version_id": row.active_version_id,
         "retrain_days": (row.options or {}).get("retrain_days") if row.next_retrain_at else None,
@@ -301,6 +304,8 @@ class Schedule(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     enabled: bool
     predict_periodicity_minutes: int = Field(ge=1, le=1440)
+    issue_lead_minutes: int = Field(default=0, ge=0, le=1440)
+    live_persistence_minutes: int = Field(default=15, ge=0, le=1440)
     retrain_days: int | None = Field(default=None, ge=1, le=365)
 
 
@@ -320,7 +325,9 @@ def activate(payload: Switch, ctx=Depends(scope)):
     if row.active_version_id != payload.expected_active:
         raise HTTPException(409, "Active version changed. Reload before switching.")
     previous_days = (row.options or {}).get("retrain_days") if row.next_retrain_at else None
+    timing = timing_options(row.options)
     previous = {
+        **timing,
         "enabled": row.enabled,
         "predict_periodicity_minutes": row.predict_periodicity_minutes,
         "retrain_days": previous_days,
@@ -344,6 +351,9 @@ def activate(payload: Switch, ctx=Depends(scope)):
         settings = target.config["job"]
         if row.active_version_id is None:
             row.legacy_config = {k: getattr(row, k) for k in settings}
+    elif not switching and payload.schedule:
+        # An unversioned job can still be scheduled without restoring a model.
+        settings = {}
     else:
         if not row.legacy_config:
             raise HTTPException(409, "No previous configuration")
@@ -372,13 +382,25 @@ def activate(payload: Switch, ctx=Depends(scope)):
     else:
         opts.pop("retrain_days", None)
         row.next_retrain_at = None
-    if payload.version_id:
+    # Timing belongs to the pilot job, independently of the training recipe.
+    for key in timing:
+        if payload.schedule and key in payload.schedule.model_fields_set:
+            timing[key] = getattr(payload.schedule, key)
+        if timing[key] != timing_options(None)[key]:
+            opts[key] = timing[key]
+        else:
+            opts.pop(key, None)
+    if row.enabled:
+        step = row.sim_dt_hours * 60 if row.kind == "sim" else pd.Timedelta(row.freq).total_seconds() / 60
+        validate_timing(row.predict_periodicity_minutes, step, opts)
+    if opts or row.options is not None:
         row.options = opts
     row.active_version_id = payload.version_id
     row.updated_at = mg.now()
     db.commit()
     return {
         "active_version_id": row.active_version_id,
+        **timing,
         "retrain_days": days,
         "next_retrain_at": row.next_retrain_at,
         "enabled": row.enabled,

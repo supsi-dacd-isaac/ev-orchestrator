@@ -48,11 +48,13 @@ For a new site, compare `reg` against `sim` on the same held-out days. Choose `r
 5. [Validate on unseen days](validation.md), compare versions and activate the preferred candidate. At the last step, keep automatic generation off or choose an issue interval. Activation alone does not publish a curve.
 6. [Integrate using the HTTP API](api.md) or follow the [operator deployment notes](deployment.md).
 
-## Four different time settings
+## Forecast time settings
 
 | Setting | Example | Meaning |
 | --- | --- | --- |
 | `predict_periodicity_minutes` | 15 | How often the scheduler requests a new issue |
+| `schedule.issue_lead_minutes` | 5 | Dispatch 5 minutes before the first interval starts |
+| `schedule.live_persistence_minutes` | 15 | [Project live connections](integration.md#what-happens-during-the-gap) for up to 15 minutes on scheduled and manual runs |
 | `freq` × `horizon` | `15min` × 96 | Time between targets and number of targets |
 | `options.statistics_resolution_minutes` | 60 | Pool historical observations in local hours, retaining 96 quarter-hour forecasts |
 | `schedule.retrain_days` | 30 | [Prepare a candidate](training.md#automatic-retraining) every 30 days independently of forecast generation |
